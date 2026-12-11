@@ -634,19 +634,15 @@ impl Workspace {
                                             cx.listener(|this, _, _, cx| this.toggle_overlay(cx)),
                                         ),
                                 )
-                                .when(super::screen_ui::CAN_SHARE, |d| {
+                                .child({
                                     let sharing = self.screen.is_sharing();
-                                    d.child(
-                                        dock_btn(
-                                            "dock-screen",
-                                            if sharing { "monitor-off" } else { "monitor-up" },
-                                            sharing,
-                                        )
-                                        .on_click(
-                                            cx.listener(|this, _, _, cx| {
-                                                this.toggle_screen_share(cx)
-                                            }),
-                                        ),
+                                    dock_btn(
+                                        "dock-screen",
+                                        if sharing { "monitor-off" } else { "monitor-up" },
+                                        sharing,
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_screen_share(cx)),
                                     )
                                 })
                                 .child(self.ptt_strip(t, false))

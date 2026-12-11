@@ -19,11 +19,7 @@ rust-embed = { version = "8", features = ["include-exclude"] }
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
 notify-rust = "4.19"
 global-hotkey = "0.11"
+xcap = "0.10"
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-
-# Screen capture. Linux needs PipeWire newer than our oldest build target
-# (Ubuntu 22.04) ships, so Linux can watch shares but not start one yet.
-[target.'cfg(not(target_os = "linux"))'.dependencies]
-xcap = "0.10"
