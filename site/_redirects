@@ -1,0 +1,7 @@
+/download/macos https://github.com/isolonenko/budz/releases/latest/download/GameBudz-macos.dmg 302
+/download/windows https://github.com/isolonenko/budz/releases/latest/download/GameBudz-windows-x64.exe 302
+/download/linux-appimage https://github.com/isolonenko/budz/releases/latest/download/GameBudz-linux-x86_64.AppImage 302
+/download/linux-deb https://github.com/isolonenko/budz/releases/latest/download/GameBudz-linux-amd64.deb 302
+/releases https://github.com/isolonenko/budz/releases 302
+/latest.json https://github.com/isolonenko/budz/releases/latest/download/latest.json 302
+/latest.json.sig https://github.com/isolonenko/budz/releases/latest/download/latest.json.sig 302

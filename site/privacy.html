@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy · GameBudz</title>
+<meta name="description" content="How GameBudz handles your data: no accounts, end-to-end encryption, and everything stored on your device.">
+<meta name="theme-color" content="#17140f">
+<link rel="canonical" href="https://budz.win/privacy">
+<link rel="icon" href="/assets/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/assets/apple-touch-icon.png">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+<a class="skip" href="#content">Skip to content</a>
+<div class="page">
+<main>
+  <section class="sub-hero">
+    <div class="stars" aria-hidden="true"></div>
+    <header class="nav">
+      <nav class="nav-inner" aria-label="Main">
+        <a class="brand" href="/"><img src="/assets/logo.svg" alt="" width="40" height="40">GameBudz</a>
+        <div class="spacer"></div>
+        <div class="nav-links">
+          <a href="/#features">Features</a>
+          <a href="/#safety">Privacy</a>
+          <a href="/#faq">FAQ</a>
+          <a href="/releases">Releases</a>
+        </div>
+        <div class="spacer"></div>
+        <a class="pill pill-white pill-sm" href="/#download">Get the app</a>
+      </nav>
+    </header>
+    <div class="wrap sub-head" id="content">
+      <h1>Privacy</h1>
+      <p>Short version: we don't have your data, because there's nowhere for us to keep it.</p>
+    </div>
+  </section>
+
+  <section class="light">
+    <div class="wrap prose">
+      <p class="updated">Last updated: December 11, 2026</p>
+
+      <h2>No accounts</h2>
+      <p>GameBudz has no sign-up. There's no email, phone number or password. Your identity is a key that the app creates on your device. Your name and avatar are whatever you pick, and you can change them anytime.</p>
+
+      <h2>Your messages and voice</h2>
+      <p>Messages and voice are end-to-end encrypted. They travel directly between you and your friends when a direct connection works. When it doesn't, they go through a relay. Relays only pass along encrypted traffic, so they can't read or listen to anything.</p>
+      <p>Like any internet connection, the other side sees where it's coming from: friends you connect to directly, and any relay you go through, can see your IP address. That's how the traffic finds its way, not something we collect.</p>
+
+      <h2>What's stored, and where</h2>
+      <p>The app stores your data (your key, your spaces, your message history and your settings) only on your device. There's no company server holding a copy. If you uninstall the app or lose the device without a backup, that data is gone.</p>
+
+      <h2>Update checks</h2>
+      <p>The app checks <span class="mono">budz.win/latest.json</span> to see if a new version is out. Like any web request, that reveals your IP address to the host serving the file. Today that request is answered by Cloudflare (which hosts budz.win) and redirected to GitHub, where the release files live. The check doesn't send anything about you or your spaces.</p>
+
+      <h2>This website</h2>
+      <p>budz.win uses no analytics, no trackers and no cookies. It doesn't load anything from other sites. Download buttons send you to the release files on GitHub. As with any website, our host (Cloudflare) and GitHub see standard request info such as your IP address.</p>
+
+      <h2>Questions</h2>
+      <p>GameBudz is open source, so you can check all of this in the code. Questions or concerns? <a href="https://github.com/isolonenko/budz/issues">Open an issue on GitHub</a>.</p>
+    </div>
+  </section>
+</main>
+
+  <footer class="foot">
+    <div class="wrap foot-inner">
+      <div class="foot-cols">
+        <div class="foot-intro">
+          <div class="foot-big">Play<br>together</div>
+          <p>Voice and chat for friends who game. Made with too much coffee and not enough sleep.</p>
+        </div>
+        <nav class="foot-col" aria-label="Product"><h2>Product</h2><a href="/#download">Download</a><a href="/#features">Features</a><a href="/releases">Releases</a></nav>
+        <nav class="foot-col" aria-label="Help"><h2>Help</h2><a href="/#faq">FAQ</a><a href="https://github.com/isolonenko/budz/blob/main/docs/ARCHITECTURE.md">Run a relay</a><a href="https://github.com/isolonenko/budz/issues">Support</a></nav>
+        <nav class="foot-col" aria-label="Policies"><h2>Policies</h2><a href="/privacy">Privacy</a><a href="/terms">Terms</a></nav>
+      </div>
+      <div class="foot-rule"></div>
+      <div class="foot-bar">
+        <a class="foot-brand" href="/"><img src="/assets/logo.svg" alt="" width="32" height="32">GameBudz</a>
+        <div class="spacer"></div>
+        <span class="foot-domain">budz.win</span>
+        <a class="pill pill-lime pill-xs" href="/#download">Get the app</a>
+      </div>
+    </div>
+  </footer>
+</div>
+</body>
+</html>
