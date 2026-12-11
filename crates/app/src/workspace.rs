@@ -37,6 +37,8 @@ use crate::{
 mod backup_ui;
 #[path = "files_ui.rs"]
 mod files_ui;
+#[path = "shortcuts.rs"]
+mod shortcuts;
 #[path = "voice_ui.rs"]
 mod voice_ui;
 
@@ -213,6 +215,8 @@ pub struct Workspace {
     /// Whether our window has focus (notifications only when it doesn't, or
     /// when the message is in another room).
     window_active: bool,
+    /// Global push-to-talk / mute / deafen shortcuts.
+    shortcuts: shortcuts::Shortcuts,
     /// The message the composer is answering.
     replying: Option<budz_core::Ulid>,
     /// Message whose quick-reaction picker is open.
@@ -450,6 +454,7 @@ impl Workspace {
             editing: None,
             confirm_delete: None,
             replying: None,
+            shortcuts: shortcuts::Shortcuts::new(),
             muted_rooms,
             window_active: true,
             picker_for: None,
@@ -3139,7 +3144,13 @@ impl Workspace {
 
         let content = match tab {
             SettingsTab::Profile => self.render_profile(t, window, cx),
-            SettingsTab::Audio => self.render_audio_settings(t, cx),
+            SettingsTab::Audio => div()
+                .flex()
+                .flex_col()
+                .gap(px(28.))
+                .child(self.render_audio_settings(t, cx))
+                .child(self.render_shortcut_settings(t, cx))
+                .into_any_element(),
             SettingsTab::Backup => self.render_backup_settings(t, cx),
             SettingsTab::Relays => self.render_relays(t, window, cx).into_any_element(),
             SettingsTab::Appearance => self.render_appearance(t, cx).into_any_element(),
@@ -3865,6 +3876,10 @@ impl Render for Workspace {
             .when(self.resizing.is_some(), |d| d.cursor_col_resize())
             .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 this.mark_active();
+                if this.record_shortcut(&ev.keystroke, cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 let typing = this.composer.read(cx).is_focused(window)
                     || this.relay_input.read(cx).is_focused(window);
                 if ev.keystroke.key == "v" && !typing && !ev.is_held {

@@ -18,4 +18,5 @@ unicode-segmentation = "1"
 rust-embed = { version = "8", features = ["include-exclude"] }
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
 notify-rust = "4.19"
+global-hotkey = "0.11"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

@@ -117,7 +117,11 @@ impl Root {
             data_dir: Some(profile.dir.clone()),
         });
         let profile = profile.clone();
-        Screen::Main(cx.new(|cx| Workspace::new(svc, events, profile, name, hue, window, cx)))
+        Screen::Main(cx.new(|cx| {
+            let mut ws = Workspace::new(svc, events, profile, name, hue, window, cx);
+            ws.start_shortcuts(cx);
+            ws
+        }))
     }
 }
 
