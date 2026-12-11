@@ -12,8 +12,17 @@ pub enum Density {
     Comfortable,
 }
 
+/// Which messages raise a desktop notification.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum NotifyMode {
+    All,
+    Mentions,
+    Off,
+}
+
 #[derive(Clone, Copy)]
 pub struct Prefs {
+    pub notify: NotifyMode,
     pub mode: Mode,
     pub accent: Accent,
     pub density: Density,
@@ -45,6 +54,11 @@ impl Prefs {
 
     pub fn load(p: &Profile) -> Self {
         Self {
+            notify: match p.pref("notify").as_deref() {
+                Some("mentions") => NotifyMode::Mentions,
+                Some("off") => NotifyMode::Off,
+                _ => NotifyMode::All,
+            },
             mode: match p.pref("theme").as_deref() {
                 Some("light") => Mode::Light,
                 Some("system") => Mode::System,
@@ -108,6 +122,14 @@ impl Prefs {
             ),
             ("members", if self.members_open { "open" } else { "closed" }),
             ("sounds", if self.sounds { "on" } else { "off" }),
+            (
+                "notify",
+                match self.notify {
+                    NotifyMode::All => "all",
+                    NotifyMode::Mentions => "mentions",
+                    NotifyMode::Off => "off",
+                },
+            ),
         ];
         let threshold = format!("{:.0}", self.va_threshold_db);
         let (ui_size, sidebar_w, members_w) = (

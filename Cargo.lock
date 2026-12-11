@@ -774,6 +774,7 @@ dependencies = [
  "chrono",
  "gpui",
  "gpui_platform",
+ "notify-rust",
  "rodio",
  "rust-embed",
  "tokio",

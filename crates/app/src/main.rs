@@ -4,6 +4,7 @@
 mod assets;
 mod components;
 mod input;
+mod notify;
 mod onboarding;
 mod prefs;
 mod sounds;

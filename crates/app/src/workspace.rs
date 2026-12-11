@@ -28,7 +28,7 @@ use crate::{
     },
     input::{Changed, Submit, TextInput},
     onboarding::{Onboarding, OnboardingEvent, Step, field},
-    prefs::{Density, Prefs},
+    prefs::{Density, NotifyMode, Prefs},
     sounds::{self, Sound},
     theme::{self, Accent, ActiveTheme, Mode, Theme},
 };
@@ -208,6 +208,11 @@ pub struct Workspace {
     editing: Option<budz_core::Ulid>,
     /// A delete awaiting its confirming second click.
     confirm_delete: Option<budz_core::Ulid>,
+    /// Muted rooms ("<space>:<room>"): no unread dot or notification unless mentioned.
+    muted_rooms: HashSet<String>,
+    /// Whether our window has focus (notifications only when it doesn't, or
+    /// when the message is in another room).
+    window_active: bool,
     /// The message the composer is answering.
     replying: Option<budz_core::Ulid>,
     /// Message whose quick-reaction picker is open.
@@ -239,6 +244,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let muted_rooms: HashSet<String> = profile
+            .pref("muted_rooms")
+            .map(|v| {
+                v.split(',')
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect()
+            })
+            .unwrap_or_default();
         let composer = cx.new(|cx| TextInput::new("Message", cx));
         let relay_input = cx.new(|cx| TextInput::new("https://relay.example.com", cx));
         let name_input = cx.new(|cx| TextInput::new("Your name", cx));
@@ -300,6 +314,9 @@ impl Workspace {
             }),
             cx.subscribe(&relay_input, |_, _, _: &Changed, cx| cx.notify()),
             cx.subscribe(&name_input, |_, _, _: &Changed, cx| cx.notify()),
+            cx.observe_window_activation(window, |this: &mut Self, window, _| {
+                this.window_active = window.is_window_active();
+            }),
             cx.subscribe_in(
                 &name_input,
                 window,
@@ -433,6 +450,8 @@ impl Workspace {
             editing: None,
             confirm_delete: None,
             replying: None,
+            muted_rooms,
+            window_active: true,
             picker_for: None,
             mic_test: None,
             mic_test_starting: false,
@@ -706,8 +725,83 @@ impl Workspace {
     }
 
     fn mentions_me(&self, text: &str) -> bool {
+        let text = text.to_lowercase();
         let needle = format!("@{}", self.my_name.to_lowercase());
-        text.to_lowercase().contains(&needle)
+        text.contains(&needle) || text.contains("@everyone") || text.contains("@here")
+    }
+
+    fn mute_key(space: SpaceId, room: &str) -> String {
+        format!("{}:{room}", &space.to_string()[..16])
+    }
+
+    fn is_muted(&self, space: SpaceId, room: &str) -> bool {
+        self.muted_rooms.contains(&Self::mute_key(space, room))
+    }
+
+    fn toggle_mute(&mut self, space: SpaceId, room: &str, cx: &mut Context<Self>) {
+        let key = Self::mute_key(space, room);
+        let muted = if self.muted_rooms.remove(&key) {
+            false
+        } else {
+            self.muted_rooms.insert(key);
+            true
+        };
+        let mut list: Vec<&str> = self.muted_rooms.iter().map(String::as_str).collect();
+        list.sort();
+        if let Err(e) = self.profile.set_pref("muted_rooms", &list.join(",")) {
+            eprintln!("budz: saving muted rooms: {e:#}");
+        }
+        if muted && let Some(s) = self.space_mut(space) {
+            s.unread.remove(room);
+        }
+        self.toast(
+            ToastKind::Info,
+            if muted {
+                "Room muted: only @mentions notify you"
+            } else {
+                "Room unmuted"
+            },
+            cx,
+        );
+    }
+
+    /// A desktop notification for a fresh message, if prefs and focus allow.
+    fn maybe_notify(&self, space: SpaceId, message: &ChatMessage, viewing: bool) {
+        if Some(message.author) == self.me || (viewing && self.window_active) {
+            return;
+        }
+        // Sync also delivers old messages; only notify for recent ones.
+        let age = now_ms().saturating_sub(message.id.timestamp_ms());
+        if age > 120_000 {
+            return;
+        }
+        let mention = self.mentions_me(&message.text);
+        let wanted = match self.prefs.notify {
+            NotifyMode::Off => false,
+            NotifyMode::Mentions => mention,
+            NotifyMode::All => mention || !self.is_muted(space, &message.room),
+        };
+        if !wanted {
+            return;
+        }
+        let Some(s) = self.space(space) else { return };
+        let room = s
+            .rooms
+            .iter()
+            .find(|r| r.id == message.room)
+            .map(|r| r.name.clone())
+            .unwrap_or_default();
+        let (name, _) = self.author(
+            Some(s),
+            message.author,
+            message.author_name.as_deref(),
+            message.author_hue,
+        );
+        let body = match (&message.file, message.text.is_empty()) {
+            (Some(f), true) => format!("sent {}", f.name),
+            _ => message.text.chars().take(200).collect(),
+        };
+        crate::notify::show(format!("{name} in #{room} · {}", s.name), body);
     }
 
     fn toast(&mut self, kind: ToastKind, text: impl Into<String>, cx: &mut Context<Self>) {
@@ -1096,6 +1190,7 @@ impl Workspace {
             CoreEvent::Message { space, message } => {
                 let viewing = self.active_space == Some(space)
                     && self.active_room.as_ref() == Some(&message.room);
+                self.maybe_notify(space, &message, viewing);
                 if viewing {
                     self.request_previews(space, std::slice::from_ref(&message));
                     let at = self.messages.partition_point(|m| m.id < message.id);
@@ -1105,8 +1200,11 @@ impl Workspace {
                     }
                 } else if Some(message.author) != self.me {
                     let mention = self.mentions_me(&message.text);
+                    let muted = self.is_muted(space, &message.room);
                     if let Some(s) = self.space_mut(space) {
-                        s.unread.insert(message.room.clone());
+                        if !muted {
+                            s.unread.insert(message.room.clone());
+                        }
                         if mention {
                             *s.mentions.entry(message.room).or_default() += 1;
                         }
@@ -1678,12 +1776,30 @@ impl Workspace {
                 self.active_room.as_ref() == Some(&r.id) && matches!(self.overlay, Overlay::None);
             let unread = space.unread.contains(&r.id);
             let mentions = space.mentions.get(&r.id).copied().unwrap_or(0);
+            let muted = self.is_muted(space.id, &r.id);
             let fg = if active || unread { t.text } else { t.text3 };
             let (hover_bg, hover_fg) = (t.bg_hover, t.text);
             let id = r.id.clone();
+            let row_group = SharedString::from(format!("room-row-{}", r.id));
+            let (space_id, mute_room) = (space.id, r.id.clone());
+            let mute_toggle = div()
+                .id(SharedString::from(format!("mute-{}", r.id)))
+                .flex_none()
+                .when(!muted, |d| {
+                    d.invisible()
+                        .group_hover(row_group.clone(), |s| s.visible())
+                })
+                .cursor_pointer()
+                .child(icon(if muted { "bell-off" } else { "bell" }, 13., t.text3))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_mute(space_id, &mute_room, cx);
+                }));
             rooms = rooms.child(
                 div()
                     .id(SharedString::from(format!("room-{}", r.id)))
+                    .group(row_group.clone())
+                    .when(muted && !active, |d| d.opacity(0.6))
                     .h(px(28.))
                     .px(px(8.))
                     .flex()
@@ -1717,6 +1833,7 @@ impl Workspace {
                     .when(unread && mentions == 0 && !active, |d| {
                         d.child(div().size(px(6.)).rounded_full().bg(t.text))
                     })
+                    .child(mute_toggle)
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.overlay = Overlay::None;
                         this.voice_screen = false;
@@ -3508,6 +3625,22 @@ impl Workspace {
                     this.set_prefs(np, w, cx);
                 })),
             );
+        let mut notify = segmented(t);
+        for (key, label, mode) in [
+            ("notify-all", "All", NotifyMode::All),
+            ("notify-mentions", "Mentions", NotifyMode::Mentions),
+            ("notify-off", "Off", NotifyMode::Off),
+        ] {
+            notify = notify.child(
+                segment(t, key, label, p.notify == mode).on_click(cx.listener(
+                    move |this, _, w, cx| {
+                        let mut np = this.prefs;
+                        np.notify = mode;
+                        this.set_prefs(np, w, cx);
+                    },
+                )),
+            );
+        }
         let mut ui_size = segmented(t).child(
             segment(t, "ui-auto", "Auto", p.ui_size == 0)
                 .on_click(cx.listener(|this, _, w, cx| this.set_ui_size(0, w, cx))),
@@ -3601,6 +3734,11 @@ impl Workspace {
                 "Accent",
                 "Highlight color for buttons, mentions and focus.",
                 accents.into_any_element(),
+            ))
+            .child(setting_row(
+                "Desktop notifications",
+                "When the app isn't focused or you're in another room. Muted rooms (bell icon) only notify for @mentions.",
+                notify.into_any_element(),
             ))
             .child(setting_row(
                 "Interface size",
@@ -4104,3 +4242,10 @@ fn format_time(ms: u64) -> String {
 }
 
 use gpui::relative;
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
