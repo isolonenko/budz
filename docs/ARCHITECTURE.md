@@ -14,7 +14,7 @@ Private voice + text chat for a small group of friends. Desktop only. No account
 | Crate | Role | Status |
 |---|---|---|
 | `proto` | Wire types (`Payload`, `Signed`), postcard encoding, `WIRE_VERSION` | M0 |
-| `core` | Identity, node, spaces, gossip, tickets; later membership, crypto, storage | M0 |
+| `core` | Identity, node, spaces, gossip, tickets, membership, crypto, storage, sync | M1.5 |
 | `relay` | iroh-relay server; later TLS/ACME, member allowlist, always-on member, SFU | M0 (dev HTTP only) |
 | `voice` | cpal → webrtc-audio-processing (AEC/NS/AGC) → Opus → QUIC datagrams → jitter buffer | M3 |
 | `app` | GPUI desktop client (own widgets; gpui-component targets the `gpui-pre` fork) | M1 |
@@ -25,7 +25,7 @@ Private voice + text chat for a small group of friends. Desktop only. No account
 |---|---|---|
 | User | ed25519 keypair = iroh `EndpointId` | Name/avatar announced in the space |
 | Space | gossip topic + local SQLite | See "Storage and sync" below |
-| Invite | `SpaceTicket` (`budz1…`) | topic + entry peers + relays; M1.5 adds invite secret |
+| Invite | `SpaceTicket` (`gbz1…`) | topic + entry peers + relays + invite secret |
 | Room | `rooms/{id}` entry | `text` \| `voice` |
 | Message | `msg/{room}/{ulid}` entry | unique keys, no LWW conflicts |
 | Attachment | iroh-blobs hash | encrypted before hashing |
@@ -65,11 +65,15 @@ Views: `SpaceRail` | `RoomList` + voice roster | `ChatView` | `VoicePanel` | `Se
 - Tickets list 2+ relays. A blocked relay is replaced by running `install.sh` on a new VPS; the new list propagates through the space.
 - Relay access restricted to member keys (iroh-relay `AccessControl`).
 
+## Platforms
+
+Developed on macOS. Every dependency supports Windows and Linux (X11/Wayland), but the titlebar assumes macOS traffic lights and nothing has been built there yet. *Planned:* CI builds for all three and per-OS window controls.
+
 ## Milestones
 
 - [x] **M0** — two CLI peers chat through a self-hosted relay (`cargo run -p budz-core --example chat`)
 - [x] **M1** — GPUI text chat: spaces, rooms, invites, persistent history, catch-up sync
-- [ ] **M1.5** — identity in keychain, signed member list, invite redemption, content encryption (see SECURITY.md)
+- [x] **M1.5** — identity in keychain, signed membership, invites, E2E encryption, post-quantum key exchange and key wrapping (see SECURITY.md)
 - [ ] **M2** — presence, typing, join/leave sounds
 - [ ] **M3** — 1:1 voice with AEC, mute/deafen, push-to-talk
 - [ ] **M4** — mesh voice ≤6, speaking indicator, per-user volume

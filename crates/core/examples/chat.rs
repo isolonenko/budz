@@ -164,6 +164,16 @@ fn print_core(
             select_general(svc, current, space, std::slice::from_ref(&room));
         }
         CoreEvent::SpaceRenamed { name, .. } => println!("> space is now '{name}'"),
+        CoreEvent::MembersChanged { members, .. } => {
+            println!(
+                "> members: {}",
+                members
+                    .iter()
+                    .map(|m| m.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )
+        }
         CoreEvent::Lagged { .. } => println!("> (missed some messages; will resync)"),
         CoreEvent::Rejected { reason, .. } => println!("> rejected: {reason}"),
     }

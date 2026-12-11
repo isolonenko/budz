@@ -1,6 +1,6 @@
 //! Plain data handed to the UI.
 
-pub use budz_proto::RoomKind;
+pub use budz_proto::{Role, RoomKind};
 use iroh::{EndpointId, RelayUrl};
 use iroh_gossip::TopicId;
 use ulid::Ulid;
@@ -32,12 +32,13 @@ pub struct ChatMessage {
     pub text: String,
 }
 
-/// Someone who has announced themselves in a space.
+/// An active member of a space.
 #[derive(Debug, Clone)]
 pub struct Member {
     pub id: EndpointId,
     pub name: String,
     pub hue: Option<u16>,
+    pub role: Role,
 }
 
 /// Something that happened, for the UI to render.
@@ -69,6 +70,11 @@ pub enum CoreEvent {
     SpaceRenamed {
         space: SpaceId,
         name: String,
+    },
+    /// Someone joined, left or was removed (or roles changed).
+    MembersChanged {
+        space: SpaceId,
+        members: Vec<Member>,
     },
     /// We fell behind on gossip; the next sync fills the gap.
     Lagged {

@@ -1,60 +1,74 @@
 # Security model
 
-No server decides who is allowed in. Every peer enforces the same rules locally, from data signed by the space's admins.
+No server decides who is allowed in. Every peer replays the same signed membership events and enforces the result locally. Relays and anyone else in the path see only ciphertext.
+
+Status: implemented in M1.5 unless marked *planned*.
 
 ## Identity
 
-- Each user is an ed25519 keypair generated on first launch; the public key is the user id.
-- Users verify each other by display name + a short fingerprint (emoji derived from the key).
-- Lost key = lost identity. The app offers export/backup. Multi-device linking later.
-- Stored in the OS keychain (`keyring`) from M1.5. M0 uses a plain file with mode 0600.
+- Each device generates an ed25519 keypair; the public key is the user id (iroh `EndpointId`).
+- Release builds keep the secret in the OS keychain (macOS Keychain, Windows Credential Manager, Secret Service) and migrate an older `identity.key` file into it. Debug builds use the file, because macOS re-prompts for keychain access after every rebuild of an unsigned binary. `BUDZ_KEYCHAIN=1|0` overrides.
+- Everything else secret is derived from it with HKDF-SHA256: the member's X-Wing keypair and the local key that encrypts space keys at rest.
+- Lost key = lost identity. *Planned:* export/backup, multi-device linking.
 
-## Membership
+## Spaces and membership
 
-Space state holds signed entries:
+A space's topic is `blake3_derive("budz space topic v1", owner_pubkey || salt)`. The owner's `Genesis { salt }` event proves ownership; nobody else can produce a matching genesis.
 
-```
-owner              → creator's key (root of trust)
-members/{key}      → { role: admin|member, added_by, sig }
-invites/{hash}     → { role, expires, uses_left, created_by, admin_sig, wrapped_space_key }
-keys/{epoch}/{key} → space key for that epoch, HPKE-wrapped to the member
-```
+Membership events, folded in ULID order (`crates/core/src/membership.rs`):
+
+| Event | Who may author it | Effect |
+|---|---|---|
+| `Genesis` | owner (must match topic) | owner becomes a member |
+| `Invite` | admin | publishes an invite public key, role, expiry, uses, epoch, sealed key bundle |
+| `RevokeInvite` | admin | invite stops working |
+| `Join` | newcomer | valid if the invite exists, isn't revoked/expired/used up, belongs to the current epoch, and the proof verifies |
+| `Remove` | admin, or the member themselves | member leaves; the owner can't be removed |
+| `Epoch` | admin | next space key, wrapped to each active member |
 
 Enforcement on every peer:
-- Incoming connections from keys not in `members/` are refused (iroh exposes the remote key).
-- Entries authored by non-members, and membership changes not signed by an admin, are ignored.
-- Concurrent admin edits resolve last-writer-wins.
+- **Connections:** gossip and sync connections from keys that aren't active members of any of our spaces are closed (`Gated` handler). Only the join protocol is open to non-members.
+- **Sync:** served only to active members of the requested space.
+- **Content:** shown only if its author was an active member at the event's time.
+- Concurrent conflicting admin actions resolve deterministically by ULID order.
 
 ## Invites
 
-1. Admin creates a random secret `X`, stores `hash(X)` with expiry and use limit, **signs the invite**, and wraps the current space key with a key derived from `X`.
-2. Ticket = space id + relays + entry peers + `X`.
-3. Newcomer connects to any online member (or the always-on node), proves knowledge of `X`, and writes their own `members/` entry carrying the admin-signed invite.
-4. Peers verify the chain admin signature → invite → proof. The newcomer unwraps the space key from `X`.
+1. An admin generates an invite keypair and publishes `Invite { invite_pubkey, expires: 7 days, uses: 10, epoch, keys }`. `keys` is every space key so far, sealed under a key derived from the invite secret.
+2. The ticket (`gbz1…`) carries the topic, entry peers, relays and the invite **secret**.
+3. The newcomer signs `("budz-join-v1", topic, newcomer_pubkey)` with the invite secret and sends a signed `Join` to any member over `budz/join/1`.
+4. The member dry-runs the join against current membership, checks expiry against its own clock, stores and broadcasts it, and replies with the space's events. Everyone else validates the same `Join` independently.
+5. The newcomer opens the key bundle with the invite secret, so they can read history from before they joined.
 
-Because the invite is pre-signed, the always-on node redeems invites without holding any keys.
+"New ticket" revokes our outstanding invites and issues a fresh one. A key rotation invalidates all invites made for the previous epoch. Only admins can invite.
 
 ## Encryption
 
-| Layer | Mechanism | Plaintext visible to |
+| Layer | Mechanism | Who can read it |
 |---|---|---|
-| Transport | iroh QUIC / TLS 1.3 (built in) | the two endpoints |
-| Content | XChaCha20-Poly1305 with epoch space key | members holding that epoch |
-| Voice via SFU | SFrame-style per-sender frame keys | call participants |
-| Device | OS keychain for identity + space keys | the local user |
+| Transport | QUIC/TLS 1.3, key exchange **X25519MLKEM768 only** (hybrid post-quantum); classical-only peers are refused | the two endpoints |
+| Content and presence | XChaCha20-Poly1305 under the epoch's 256-bit space key; AAD binds topic, author and event id | members holding that epoch |
+| Space key distribution | **X-Wing** hybrid KEM (ML-KEM-768 + X25519) per member, AAD binds topic, member and epoch | that member |
+| Space keys at rest | XChaCha20-Poly1305 under a key derived from the identity | the device holding the identity |
 
-- **Rotation:** kicking a member creates epoch N+1, wrapped only to remaining members. The kicked member keeps old history, cannot read new content.
-- **Attachments:** random per-file key, stored inside the encrypted message.
+Post-quantum notes:
+- Everything an attacker could record today (transport, sealed content, wrapped keys) is protected by ML-KEM in hybrid with X25519, so it stays confidential even if X25519 is broken later. Symmetric 256-bit keys keep 128-bit security against Grover.
+- Signatures (identity, membership, invite proofs) are still ed25519. A quantum attacker would need to forge them *live*; recorded signatures give no advantage. *Planned:* hybrid ed25519 + ML-DSA signatures for membership events.
+- Tests: `crypto::tests::*` (wrap, AAD binding, recipient-only unwrap), `node::tests::classical_only_peers_are_refused` (a classical-only peer can't handshake; the control with a hybrid-capable peer succeeds).
+
+**Removal and rotation:** removing a member publishes `Remove` and then `Epoch(n+1)`, wrapped only to the remaining members. The removed member keeps history they already had and can't read anything new (`node::tests::invite_join_chat_and_remove`).
 
 ## What leaks
 
 - **Relay:** IP addresses, which keys talk to which, timing and volume.
-- **Always-on node:** member list, message counts, sizes, timestamps, room count. Not names or content.
+- **Anyone who obtains a space's events without keys** (e.g. a future always-on node): the member list, invite metadata, message counts, sizes and timestamps. Not names, rooms or content.
 - **Members:** everything, by design.
+- **The local database** caches decrypted messages, room names and display names in plaintext for members (signed events stay sealed). *Planned:* encrypt the database (SQLCipher) under the identity-derived local key.
 
 ## Known gaps
 
-- No forward secrecy within an epoch; a stolen device exposes the epochs it held. Upgrade path: MLS (`openmls`) behind a `GroupCrypto` trait.
-- M0 has none of the above beyond transport encryption and signed messages: anyone with a ticket can join.
+- No forward secrecy within an epoch: a stolen identity exposes the epochs it held. *Upgrade path:* MLS (`openmls`) behind a group-crypto trait.
+- Invite expiry is checked against the accepting member's clock and the join's ULID timestamp, which the newcomer chooses.
+- Two members accepting joins on the same invite at the same moment can briefly exceed `uses`; the fold settles it deterministically and the later join loses.
 
-Crates: `chacha20poly1305`, `hpke`, `ed25519-dalek` / `x25519-dalek`, `keyring`. Only standard primitives, composed.
+Crates: `x-wing`, `chacha20poly1305`, `hkdf` + `sha2`, `blake3`, `keyring`, iroh/rustls for TLS. Standard primitives only, composed.

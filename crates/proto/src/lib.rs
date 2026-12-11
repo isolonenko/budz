@@ -1,40 +1,83 @@
 //! Wire types shared by every budz peer.
 //!
 //! Everything broadcast in a space is a [`Payload`] wrapped in a [`Signed`]
-//! envelope. Persistent things are [`Event`]s with a ULID, so they can be stored,
-//! deduplicated and re-synced to peers that missed them.
-//! Encoding is postcard; [`WIRE_VERSION`] is bumped on breaking changes.
+//! envelope. Membership events are plaintext (so any peer, even one without keys,
+//! can verify who belongs); everything people say is [`Sealed`] under the space
+//! key of an epoch. Encoding is postcard; [`WIRE_VERSION`] is bumped on breaking changes.
 
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
 /// Bumped whenever an incompatible change is made to the wire types.
-pub const WIRE_VERSION: u8 = 2;
+pub const WIRE_VERSION: u8 = 3;
 
-/// ALPN for pulling missed events from a peer.
-pub const SYNC_ALPN: &[u8] = b"budz/sync/1";
+/// ALPN for pulling missed events from a member.
+pub const SYNC_ALPN: &[u8] = b"budz/sync/2";
+/// ALPN for redeeming an invite. The only protocol non-members may speak.
+pub const JOIN_ALPN: &[u8] = b"budz/join/1";
 
 /// A message broadcast on a space's gossip topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Payload {
-    /// Announces the sender's display name. Ephemeral, re-sent to new neighbors.
-    Hello { name: String },
-    /// Something that is stored and synced.
+    /// Stored and synced.
     Event(Event),
-    /// Display name plus avatar hue (0–359). Supersedes `Hello`, which is
-    /// still decoded from older peers. Appended last to keep postcard indices stable.
-    Presence { name: String, hue: u16 },
+    /// Sealed [`PresenceInfo`]. Ephemeral, re-sent to new neighbors.
+    Presence(Sealed),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Event {
-    /// Unique id; its timestamp orders the history.
+    /// Unique id; its timestamp orders the history and membership.
     pub id: Ulid,
     pub body: EventBody,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EventBody {
+    /// First event of a space. Valid only if `topic == blake3(owner || salt)`.
+    Genesis {
+        salt: [u8; 16],
+        kem_pk: Vec<u8>,
+    },
+    /// An admin allows whoever holds the invite secret key to join.
+    Invite {
+        /// Public half of the invite keypair; the secret half is in the ticket.
+        invite: [u8; 32],
+        role: Role,
+        expires_ms: u64,
+        uses: u16,
+        /// Epoch the bundled keys belong to; a key rotation invalidates the invite.
+        epoch: u32,
+        /// All space keys up to `epoch`, sealed under a key derived from the invite secret.
+        keys: Vec<u8>,
+    },
+    RevokeInvite {
+        invite: [u8; 32],
+    },
+    /// A newcomer adds themselves, proving possession of an invite secret.
+    Join {
+        invite: [u8; 32],
+        /// Invite-key signature over `join_proof_message(topic, author)`.
+        proof: Vec<u8>,
+        /// X-Wing (ML-KEM-768 + X25519) encapsulation key for receiving space keys.
+        kem_pk: Vec<u8>,
+    },
+    /// An admin removes a member, or a member leaves (`member == author`).
+    Remove {
+        member: [u8; 32],
+    },
+    /// A new space key, wrapped to each active member's `kem_pk`.
+    Epoch {
+        epoch: u32,
+        keys: Vec<([u8; 32], Vec<u8>)>,
+    },
+    /// Sealed [`Content`].
+    Content(Sealed),
+}
+
+/// Plaintext inside [`EventBody::Content`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Content {
     Chat {
         room: String,
         text: String,
@@ -49,10 +92,31 @@ pub enum EventBody {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PresenceInfo {
+    pub name: String,
+    pub hue: u16,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RoomKind {
     Text,
     Voice,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub enum Role {
+    Member,
+    Admin,
+    Owner,
+}
+
+/// XChaCha20-Poly1305 ciphertext under the space key of `epoch`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sealed {
+    pub epoch: u32,
+    pub nonce: [u8; 24],
+    pub ct: Vec<u8>,
 }
 
 /// A payload signed by its author.
@@ -71,7 +135,6 @@ pub struct Signed {
 /// "Send me the events of `topic` that aren't in `have`."
 ///
 /// Sending every id is fine at friend-group scale (10k messages ≈ 160 KB).
-/// Replace with range-based set reconciliation if it ever matters.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncRequest {
     pub topic: [u8; 32],
@@ -80,8 +143,31 @@ pub struct SyncRequest {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SyncResponse {
-    /// Encoded [`Signed`] envelopes, each containing a [`Payload::Event`].
+    /// Encoded [`Signed`] envelopes, each containing a [`Payload::Event`], in id order.
     pub events: Vec<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JoinRequest {
+    pub topic: [u8; 32],
+    /// Signed [`EventBody::Join`] event.
+    pub join: Vec<u8>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum JoinResponse {
+    /// Every event of the space, in id order.
+    Accepted {
+        events: Vec<Vec<u8>>,
+    },
+    Rejected {
+        reason: String,
+    },
+}
+
+/// Bytes the invite key signs in a [`EventBody::Join`].
+pub fn join_proof_message(topic: &[u8; 32], newcomer: &[u8; 32]) -> Vec<u8> {
+    [b"budz-join-v1".as_slice(), topic, newcomer].concat()
 }
 
 /// postcard encode/decode for the plain wire types.
@@ -96,8 +182,12 @@ pub trait Wire: Serialize + for<'de> Deserialize<'de> {
 }
 
 impl Wire for Payload {}
+impl Wire for Content {}
+impl Wire for PresenceInfo {}
 impl Wire for SyncRequest {}
 impl Wire for SyncResponse {}
+impl Wire for JoinRequest {}
+impl Wire for JoinResponse {}
 
 impl Signed {
     pub fn encode(&self) -> Vec<u8> {
@@ -123,10 +213,7 @@ mod tests {
     fn payload_roundtrip() {
         let p = Payload::Event(Event {
             id: Ulid::generate(),
-            body: EventBody::Chat {
-                room: "general".into(),
-                text: "gg".into(),
-            },
+            body: EventBody::Remove { member: [3; 32] },
         });
         assert_eq!(Payload::decode(&p.encode()).unwrap(), p);
     }

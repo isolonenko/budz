@@ -5,7 +5,7 @@ use iroh::{PublicKey, SecretKey, Signature};
 
 /// The user's long-lived keypair. Its public key is the user's id.
 ///
-/// M0 stores the secret key as a plain file; M1.5 moves it to the OS keychain.
+/// Stored in the OS keychain in release builds (see [`Profile::identity`]).
 #[derive(Clone)]
 pub struct Identity {
     secret: SecretKey,
@@ -43,6 +43,15 @@ impl Identity {
         Ok(id)
     }
 
+    fn from_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
+        let bytes: [u8; 32] = bytes
+            .try_into()
+            .map_err(|_| anyhow::anyhow!("identity key must be 32 bytes"))?;
+        Ok(Self {
+            secret: SecretKey::from_bytes(&bytes),
+        })
+    }
+
     pub fn public(&self) -> PublicKey {
         self.secret.public()
     }
@@ -77,8 +86,47 @@ impl Profile {
         Ok(Self { dir })
     }
 
+    /// The device identity.
+    ///
+    /// Release builds keep it in the OS keychain (macOS Keychain, Windows Credential
+    /// Manager, Secret Service), migrating an existing `identity.key` file into it.
+    /// Debug builds use the file, because macOS re-prompts for keychain access after
+    /// every rebuild of an unsigned binary. `BUDZ_KEYCHAIN=1|0` overrides either way.
     pub fn identity(&self) -> anyhow::Result<Identity> {
-        Identity::load_or_create(&self.dir.join("identity.key"))
+        let file = self.dir.join("identity.key");
+        let use_keychain = match std::env::var("BUDZ_KEYCHAIN").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => !cfg!(debug_assertions),
+        };
+        if !use_keychain {
+            return Identity::load_or_create(&file);
+        }
+        // One keychain item per profile directory, so test profiles don't collide.
+        let account = blake3::hash(self.dir.to_string_lossy().as_bytes()).to_hex()[..16].to_owned();
+        let entry = keyring::Entry::new("dev.budz.budz", &account).context("open keychain")?;
+        match entry.get_secret() {
+            Ok(bytes) => Identity::from_bytes(&bytes),
+            Err(keyring::Error::NoEntry) => {
+                // Loads the legacy file or creates one, so the key exists on disk
+                // until the keychain has confirmed it holds it.
+                let id = Identity::load_or_create(&file)?;
+                match entry.set_secret(&id.secret.to_bytes()) {
+                    Ok(()) => std::fs::remove_file(&file)?,
+                    Err(e) => tracing::warn!(
+                        "keychain unavailable ({e}); keeping identity in {}",
+                        file.display()
+                    ),
+                }
+                Ok(id)
+            }
+            // Never replace an identity because the keychain hiccupped.
+            Err(e) if file.exists() => {
+                tracing::warn!("keychain read failed ({e}); using {}", file.display());
+                Identity::load_or_create(&file)
+            }
+            Err(e) => Err(anyhow::anyhow!("reading identity from keychain: {e}")),
+        }
     }
 
     pub fn name(&self) -> Option<String> {

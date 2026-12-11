@@ -8,13 +8,14 @@ const PREFIX: &str = "gbz1";
 
 /// Everything a newcomer needs to reach a space.
 ///
-/// M0: the topic, a few member addresses to dial and the relays to use.
-/// M1.5 adds a single-use invite secret (see docs/SECURITY.md).
+/// The topic, a few members to dial, the relays to use, and the invite secret
+/// that proves the holder may join (see docs/SECURITY.md).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SpaceTicket {
     pub topic: TopicId,
     pub peers: Vec<EndpointAddr>,
     pub relays: Vec<RelayUrl>,
+    pub invite: Option<[u8; 32]>,
 }
 
 impl fmt::Display for SpaceTicket {
@@ -49,10 +50,12 @@ mod tests {
             topic: TopicId::from_bytes([7; 32]),
             peers: vec![EndpointAddr::new(iroh::SecretKey::generate().public())],
             relays: vec!["https://relay.example.com".parse().unwrap()],
+            invite: Some([4; 32]),
         };
         let parsed: SpaceTicket = t.to_string().parse().unwrap();
         assert_eq!(parsed.topic, t.topic);
         assert_eq!(parsed.peers, t.peers);
         assert_eq!(parsed.relays, t.relays);
+        assert_eq!(parsed.invite, t.invite);
     }
 }

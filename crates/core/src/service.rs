@@ -33,8 +33,17 @@ pub enum Command {
         space: SpaceId,
         room: String,
     },
+    /// The current invite ticket (creating one if needed).
     Ticket {
         space: SpaceId,
+    },
+    /// Revoke our invites and issue a fresh ticket.
+    RenewTicket {
+        space: SpaceId,
+    },
+    RemoveMember {
+        space: SpaceId,
+        member: crate::EndpointId,
     },
 }
 
@@ -43,6 +52,7 @@ pub struct SpaceSnapshot {
     pub info: SpaceInfo,
     pub rooms: Vec<Room>,
     pub members: Vec<Member>,
+    pub my_role: Option<crate::Role>,
 }
 
 #[derive(Debug)]
@@ -141,6 +151,7 @@ fn snapshot(node: &Node, info: SpaceInfo) -> anyhow::Result<SpaceSnapshot> {
     Ok(SpaceSnapshot {
         rooms: node.rooms(info.id)?,
         members: node.members(info.id)?,
+        my_role: node.my_role(info.id),
         info,
     })
 }
@@ -188,8 +199,15 @@ async fn handle(
             });
         }
         Command::Ticket { space: id } => {
-            let ticket = space(node, id)?.ticket().to_string();
+            let ticket = space(node, id)?.invite_ticket().await?.to_string();
             let _ = out.send(ServiceEvent::Ticket { space: id, ticket });
+        }
+        Command::RenewTicket { space: id } => {
+            let ticket = space(node, id)?.renew_invite().await?.to_string();
+            let _ = out.send(ServiceEvent::Ticket { space: id, ticket });
+        }
+        Command::RemoveMember { space: id, member } => {
+            space(node, id)?.remove_member(member).await?;
         }
     }
     Ok(())

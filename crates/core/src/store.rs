@@ -3,13 +3,21 @@
 use std::{path::Path, sync::Mutex};
 
 use anyhow::Context;
-use budz_proto::{EventBody, RoomKind};
+use budz_proto::{Content, RoomKind};
 use iroh::{EndpointId, PublicKey, RelayUrl};
 use iroh_gossip::TopicId;
 use rusqlite::{Connection, OptionalExtension, params};
 use ulid::Ulid;
 
-use crate::model::{ChatMessage, Member, Room, SpaceInfo};
+use crate::model::{ChatMessage, Room, SpaceInfo};
+
+/// A display name someone announced in a space.
+#[derive(Debug, Clone)]
+pub struct NameRecord {
+    pub id: EndpointId,
+    pub name: String,
+    pub hue: Option<u16>,
+}
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS spaces (
@@ -41,6 +49,19 @@ CREATE TABLE IF NOT EXISTS names (
     name    TEXT NOT NULL,
     hue     INTEGER,
     PRIMARY KEY (topic, author)
+);
+CREATE TABLE IF NOT EXISTS space_keys (
+    topic   BLOB NOT NULL,
+    epoch   INTEGER NOT NULL,
+    sealed  BLOB NOT NULL,
+    PRIMARY KEY (topic, epoch)
+);
+CREATE TABLE IF NOT EXISTS my_invites (
+    topic   BLOB NOT NULL,
+    invite  BLOB NOT NULL,
+    sealed  BLOB NOT NULL,
+    created INTEGER NOT NULL,
+    PRIMARY KEY (topic, invite)
 );
 CREATE TABLE IF NOT EXISTS peers (
     topic     BLOB NOT NULL,
@@ -120,68 +141,143 @@ impl Store {
         Ok(out)
     }
 
-    /// Stores a verified event. Returns `false` if it was already known.
+    /// Stores a signature-verified event. `kind` is a membership kind, `sealed` for
+    /// content we can't decrypt yet, or `content` when `content` is given.
+    /// Returns `false` if it was already known.
     pub fn insert_event(
         &self,
         topic: TopicId,
         author: EndpointId,
         id: Ulid,
-        body: &EventBody,
+        kind: &str,
+        content: Option<&Content>,
         signed: &[u8],
     ) -> anyhow::Result<bool> {
+        let inserted = self.conn().execute(
+            "INSERT OR IGNORE INTO events (topic, id, author, kind, signed) VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![topic.as_bytes(), id.to_bytes(), author.as_bytes(), kind, signed],
+        )? == 1;
+        if inserted && let Some(content) = content {
+            self.set_content(topic, id, content)?;
+        }
+        Ok(inserted)
+    }
+
+    /// Records the decrypted content of an event and updates the room/name caches.
+    pub fn set_content(&self, topic: TopicId, id: Ulid, content: &Content) -> anyhow::Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let (kind, room, text) = match body {
-            EventBody::Chat { room, text } => ("chat", Some(room.as_str()), Some(text.as_str())),
-            EventBody::CreateRoom { room, name, .. } => {
+        let (kind, room, text) = match content {
+            Content::Chat { room, text } => ("chat", Some(room.as_str()), Some(text.as_str())),
+            Content::CreateRoom { room, name, .. } => {
                 ("create_room", Some(room.as_str()), Some(name.as_str()))
             }
-            EventBody::SpaceName { name } => ("space_name", None, Some(name.as_str())),
+            Content::SpaceName { name } => ("space_name", None, Some(name.as_str())),
         };
-        let inserted = tx.execute(
-            "INSERT OR IGNORE INTO events (topic, id, author, kind, room, text, signed)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                topic.as_bytes(),
-                id.to_bytes(),
-                author.as_bytes(),
-                kind,
-                room,
-                text,
-                signed
-            ],
-        )? == 1;
-        if inserted {
-            match body {
-                // First creation wins; later duplicates of the same room id are ignored.
-                EventBody::CreateRoom { room, name, kind } => {
+        tx.execute(
+            "UPDATE events SET kind = ?3, room = ?4, text = ?5 WHERE topic = ?1 AND id = ?2",
+            params![topic.as_bytes(), id.to_bytes(), kind, room, text],
+        )?;
+        match content {
+            // First creation wins; later duplicates of the same room id are ignored.
+            Content::CreateRoom { room, name, kind } => {
+                tx.execute(
+                    "INSERT OR IGNORE INTO rooms (topic, room, name, kind) VALUES (?1, ?2, ?3, ?4)",
+                    params![topic.as_bytes(), room, name, kind_str(*kind)],
+                )?;
+            }
+            // Latest rename wins (by ULID order).
+            Content::SpaceName { name } => {
+                let newest: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT id FROM events WHERE topic = ?1 AND kind = 'space_name'
+                         ORDER BY id DESC LIMIT 1",
+                        params![topic.as_bytes()],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                if newest.as_deref() == Some(&id.to_bytes()[..]) {
                     tx.execute(
-                        "INSERT OR IGNORE INTO rooms (topic, room, name, kind) VALUES (?1, ?2, ?3, ?4)",
-                        params![topic.as_bytes(), room, name, kind_str(*kind)],
+                        "UPDATE spaces SET name = ?2 WHERE topic = ?1",
+                        params![topic.as_bytes(), name],
                     )?;
                 }
-                // Latest rename wins (by ULID order).
-                EventBody::SpaceName { name } => {
-                    let newest: Option<Vec<u8>> = tx
-                        .query_row(
-                            "SELECT id FROM events WHERE topic = ?1 AND kind = 'space_name'
-                             ORDER BY id DESC LIMIT 1",
-                            params![topic.as_bytes()],
-                            |r| r.get(0),
-                        )
-                        .optional()?;
-                    if newest.as_deref() == Some(&id.to_bytes()[..]) {
-                        tx.execute(
-                            "UPDATE spaces SET name = ?2 WHERE topic = ?1",
-                            params![topic.as_bytes(), name],
-                        )?;
-                    }
-                }
-                EventBody::Chat { .. } => {}
             }
+            Content::Chat { .. } => {}
         }
         tx.commit()?;
-        Ok(inserted)
+        Ok(())
+    }
+
+    /// Signed bytes of events of the given kinds, in id order.
+    pub fn events_of_kinds(&self, topic: TopicId, kinds: &[&str]) -> anyhow::Result<Vec<Vec<u8>>> {
+        let placeholders = vec!["?"; kinds.len()].join(",");
+        let sql = format!(
+            "SELECT signed FROM events WHERE topic = ? AND kind IN ({placeholders}) ORDER BY id"
+        );
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&sql)?;
+        let mut params: Vec<&dyn rusqlite::ToSql> = vec![topic.as_bytes()];
+        for k in kinds {
+            params.push(k);
+        }
+        let rows = stmt.query_map(params.as_slice(), |r| r.get::<_, Vec<u8>>(0))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn put_space_key(&self, topic: TopicId, epoch: u32, sealed: &[u8]) -> anyhow::Result<()> {
+        self.conn().execute(
+            "INSERT OR REPLACE INTO space_keys (topic, epoch, sealed) VALUES (?1, ?2, ?3)",
+            params![topic.as_bytes(), epoch, sealed],
+        )?;
+        Ok(())
+    }
+
+    pub fn space_keys(&self, topic: TopicId) -> anyhow::Result<Vec<(u32, Vec<u8>)>> {
+        let conn = self.conn();
+        let mut stmt =
+            conn.prepare("SELECT epoch, sealed FROM space_keys WHERE topic = ?1 ORDER BY epoch")?;
+        let rows = stmt.query_map(params![topic.as_bytes()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        Ok(rows.collect::<Result<_, _>>()?)
+    }
+
+    pub fn put_my_invite(
+        &self,
+        topic: TopicId,
+        invite: &[u8; 32],
+        sealed_secret: &[u8],
+    ) -> anyhow::Result<()> {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_secs() as i64;
+        self.conn().execute(
+            "INSERT OR REPLACE INTO my_invites (topic, invite, sealed, created) VALUES (?1, ?2, ?3, ?4)",
+            params![topic.as_bytes(), invite, sealed_secret, now],
+        )?;
+        Ok(())
+    }
+
+    /// My invites for a space, newest first: (invite public key, sealed secret).
+    pub fn my_invites(&self, topic: TopicId) -> anyhow::Result<Vec<([u8; 32], Vec<u8>)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT invite, sealed FROM my_invites WHERE topic = ?1 ORDER BY created DESC",
+        )?;
+        let rows = stmt.query_map(params![topic.as_bytes()], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (invite, sealed) = row?;
+            out.push((
+                invite
+                    .as_slice()
+                    .try_into()
+                    .context("invite key must be 32 bytes")?,
+                sealed,
+            ));
+        }
+        Ok(out)
     }
 
     pub fn event_ids(&self, topic: TopicId) -> anyhow::Result<Vec<Ulid>> {
@@ -285,7 +381,7 @@ impl Store {
         Ok(changed == 1)
     }
 
-    pub fn member(&self, topic: TopicId, author: EndpointId) -> anyhow::Result<Option<Member>> {
+    pub fn member(&self, topic: TopicId, author: EndpointId) -> anyhow::Result<Option<NameRecord>> {
         Ok(self
             .conn()
             .query_row(
@@ -294,7 +390,7 @@ impl Store {
                 |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
             )
             .optional()?
-            .map(|(name, hue)| Member {
+            .map(|(name, hue)| NameRecord {
                 id: author,
                 name,
                 hue: hue.map(|h| h as u16),
@@ -302,7 +398,7 @@ impl Store {
     }
 
     /// Everyone who has announced a name in the space, by name.
-    pub fn members(&self, topic: TopicId) -> anyhow::Result<Vec<Member>> {
+    pub fn members(&self, topic: TopicId) -> anyhow::Result<Vec<NameRecord>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT author, name, hue FROM names WHERE topic = ?1 ORDER BY name COLLATE NOCASE",
@@ -317,7 +413,7 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (author, name, hue) = row?;
-            out.push(Member {
+            out.push(NameRecord {
                 id: key_from(&author)?,
                 name,
                 hue: hue.map(|h| h as u16),
@@ -384,8 +480,8 @@ fn key_from(bytes: &[u8]) -> anyhow::Result<EndpointId> {
 mod tests {
     use super::*;
 
-    fn chat(room: &str, text: &str) -> EventBody {
-        EventBody::Chat {
+    fn chat(room: &str, text: &str) -> Content {
+        Content::Chat {
             room: room.into(),
             text: text.into(),
         }
@@ -403,17 +499,38 @@ mod tests {
         let b = Ulid::generate();
         assert!(
             store
-                .insert_event(topic, me, b, &chat("general", "second"), b"b")
+                .insert_event(
+                    topic,
+                    me,
+                    b,
+                    "content",
+                    Some(&chat("general", "second")),
+                    b"b"
+                )
                 .unwrap()
         );
         assert!(
             store
-                .insert_event(topic, me, a, &chat("general", "first"), b"a")
+                .insert_event(
+                    topic,
+                    me,
+                    a,
+                    "content",
+                    Some(&chat("general", "first")),
+                    b"a"
+                )
                 .unwrap()
         );
         assert!(
             !store
-                .insert_event(topic, me, a, &chat("general", "first"), b"a")
+                .insert_event(
+                    topic,
+                    me,
+                    a,
+                    "content",
+                    Some(&chat("general", "first")),
+                    b"a"
+                )
                 .unwrap()
         );
 
@@ -440,12 +557,12 @@ mod tests {
         let old = Ulid::generate();
         std::thread::sleep(std::time::Duration::from_millis(2));
         let new = Ulid::generate();
-        let name = |n: &str| EventBody::SpaceName { name: n.into() };
+        let name = |n: &str| Content::SpaceName { name: n.into() };
         store
-            .insert_event(topic, me, new, &name("new"), b"n")
+            .insert_event(topic, me, new, "content", Some(&name("new")), b"n")
             .unwrap();
         store
-            .insert_event(topic, me, old, &name("old"), b"o")
+            .insert_event(topic, me, old, "content", Some(&name("old")), b"o")
             .unwrap();
         assert_eq!(store.spaces().unwrap()[0].name, "new");
     }

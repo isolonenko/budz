@@ -1,19 +1,21 @@
 use std::{
-    collections::HashMap,
+    collections::{BTreeMap, HashMap},
     net::SocketAddrV4,
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
-use anyhow::Context;
+use anyhow::{Context, anyhow, bail, ensure};
 use budz_proto::{
-    Event, EventBody, Payload, RoomKind, SYNC_ALPN, Signed, SyncRequest, SyncResponse,
-    WIRE_VERSION, Wire,
+    Content, Event, EventBody, JOIN_ALPN, JoinRequest, JoinResponse, Payload, PresenceInfo, Role,
+    RoomKind, SYNC_ALPN, Sealed, Signed, SyncRequest, SyncResponse, WIRE_VERSION, Wire,
+    join_proof_message,
 };
 use futures_lite::StreamExt;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, PublicKey, RelayConfig, RelayMap, RelayMode, RelayUrl,
-    Signature, TransportAddr,
+    SecretKey, Signature, TransportAddr,
     address_lookup::memory::MemoryLookup,
     endpoint::{Connection, presets},
     protocol::{AcceptError, ProtocolHandler, Router},
@@ -26,15 +28,21 @@ use ulid::Ulid;
 
 use crate::{
     Identity, SpaceTicket,
+    crypto::{self, MemberKem, SpaceKey},
+    membership::Membership,
     model::{ChatMessage, CoreEvent, Member, Room, SpaceId, SpaceInfo},
     store::Store,
 };
 
-/// Max size of a sync request (ids we have) and response (events we lack).
 const MAX_SYNC_REQUEST: usize = 8 << 20;
 const MAX_SYNC_RESPONSE: usize = 64 << 20;
 /// Peers dialed when re-joining a space after restart.
 const REJOIN_PEERS: usize = 8;
+/// Defaults for new invites (SPEC: "Expires in 7 days · up to 10 uses").
+pub const INVITE_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
+pub const INVITE_USES: u16 = 10;
+
+const MEMBERSHIP_KINDS: &[&str] = &["genesis", "invite", "revoke", "join", "remove", "epoch"];
 
 pub struct NodeConfig {
     pub identity: Identity,
@@ -46,8 +54,15 @@ pub struct NodeConfig {
     pub relays: Vec<RelayUrl>,
     /// UDP port to bind; 0 picks a random one.
     pub bind_port: u16,
-    /// Where `budz.db` lives. `None` keeps everything in memory.
+    /// Where the database lives. `None` keeps everything in memory.
     pub data_dir: Option<PathBuf>,
+}
+
+/// Per-space state derived from the store.
+#[derive(Default)]
+struct SpaceRt {
+    membership: Membership,
+    keys: BTreeMap<u32, SpaceKey>,
 }
 
 struct Inner {
@@ -55,12 +70,15 @@ struct Inner {
     gossip: Gossip,
     lookup: MemoryLookup,
     identity: Identity,
+    kem: MemberKem,
+    local_key: [u8; 32],
     name: String,
     hue: u16,
     relays: Mutex<Vec<RelayUrl>>,
     store: Store,
     events: mpsc::Sender<CoreEvent>,
     spaces: Mutex<HashMap<SpaceId, Space>>,
+    rt: Mutex<HashMap<SpaceId, SpaceRt>>,
 }
 
 /// A running budz peer: one iroh endpoint shared by all spaces.
@@ -69,10 +87,27 @@ pub struct Node {
     router: Router,
 }
 
+/// TLS restricted to the hybrid post-quantum key exchange X25519MLKEM768.
+///
+/// iroh already prefers it; removing the classical groups makes a downgrade
+/// impossible, so recorded traffic stays safe against future quantum attacks.
+pub fn pq_only_provider() -> Arc<rustls::crypto::CryptoProvider> {
+    let mut provider = (*iroh_relay::tls::default_provider()).clone();
+    provider
+        .kx_groups
+        .retain(|g| g.name() == rustls::NamedGroup::X25519MLKEM768);
+    assert!(
+        !provider.kx_groups.is_empty(),
+        "X25519MLKEM768 must be available"
+    );
+    Arc::new(provider)
+}
+
 impl Node {
     pub async fn spawn(cfg: NodeConfig) -> anyhow::Result<(Self, mpsc::Receiver<CoreEvent>)> {
         let store = match &cfg.data_dir {
-            Some(dir) => Store::open(&dir.join("budz.db"))?,
+            // v3: the encrypted format; earlier databases are left untouched.
+            Some(dir) => Store::open(&dir.join("budz-v3.db"))?,
             None => Store::in_memory()?,
         };
         let mut relays = cfg.relays.clone();
@@ -86,6 +121,7 @@ impl Node {
 
         let lookup = MemoryLookup::new();
         let endpoint = Endpoint::builder(presets::Minimal)
+            .crypto_provider(pq_only_provider())
             .secret_key(cfg.identity.secret().clone())
             .address_lookup(lookup.clone())
             .relay_mode(RelayMode::Custom(
@@ -95,12 +131,15 @@ impl Node {
             .bind()
             .await
             .context("bind iroh endpoint")?;
+
         let gossip = Gossip::builder().spawn(endpoint.clone());
         let (events_tx, events_rx) = mpsc::channel(1024);
         let inner = Arc::new(Inner {
             endpoint: endpoint.clone(),
             gossip: gossip.clone(),
             lookup,
+            kem: MemberKem::from_identity(&cfg.identity),
+            local_key: crypto::local_key(&cfg.identity),
             identity: cfg.identity,
             name: cfg.name,
             hue: cfg.hue,
@@ -108,10 +147,24 @@ impl Node {
             store,
             events: events_tx,
             spaces: Mutex::new(HashMap::new()),
+            rt: Mutex::new(HashMap::new()),
         });
         let router = Router::builder(endpoint)
-            .accept(GOSSIP_ALPN, gossip)
-            .accept(SYNC_ALPN, SyncHandler(inner.clone()))
+            .accept(
+                GOSSIP_ALPN,
+                Gated {
+                    inner: inner.clone(),
+                    handler: gossip,
+                },
+            )
+            .accept(
+                SYNC_ALPN,
+                Gated {
+                    inner: inner.clone(),
+                    handler: SyncHandler(inner.clone()),
+                },
+            )
+            .accept(JOIN_ALPN, JoinHandler(inner.clone()))
             .spawn();
         Ok((Self { inner, router }, events_rx))
     }
@@ -124,7 +177,6 @@ impl Node {
         &self.inner.name
     }
 
-    /// Spaces stored on this device, joined or not.
     pub fn spaces(&self) -> anyhow::Result<Vec<SpaceInfo>> {
         self.inner.store.spaces()
     }
@@ -133,17 +185,37 @@ impl Node {
         self.inner.store.rooms(space)
     }
 
+    pub fn members(&self, space: SpaceId) -> anyhow::Result<Vec<Member>> {
+        self.inner.members(space)
+    }
+
+    pub fn my_role(&self, space: SpaceId) -> Option<Role> {
+        let me = self.id();
+        self.inner.rt.lock().unwrap().get(&space).and_then(|rt| {
+            rt.membership
+                .members
+                .get(&me)
+                .filter(|m| m.active())
+                .map(|m| m.role)
+        })
+    }
+
+    /// Recent messages of a room, from authors who were members when they wrote them.
     pub fn history(
         &self,
         space: SpaceId,
         room: &str,
         limit: usize,
     ) -> anyhow::Result<Vec<ChatMessage>> {
-        self.inner.store.history(space, room, limit)
-    }
-
-    pub fn members(&self, space: SpaceId) -> anyhow::Result<Vec<Member>> {
-        self.inner.store.members(space)
+        let messages = self.inner.store.history(space, room, limit)?;
+        let rt = self.inner.rt.lock().unwrap();
+        let Some(rt) = rt.get(&space) else {
+            return Ok(vec![]);
+        };
+        Ok(messages
+            .into_iter()
+            .filter(|m| rt.membership.active_at(&m.author, m.id))
+            .collect())
     }
 
     pub fn space(&self, id: SpaceId) -> Option<Space> {
@@ -160,42 +232,116 @@ impl Node {
         Ok(out)
     }
 
-    /// Creates a space with default rooms `general` (text) and `lounge` (voice).
+    /// Creates a space owned by us, with `#general` and a voice `lounge`.
     pub async fn create_space(&self, name: &str) -> anyhow::Result<Space> {
-        let topic = TopicId::from_bytes(rand::random());
+        let me = self.id();
+        let salt: [u8; 16] = rand::random();
+        let topic = TopicId::from_bytes(crypto::derive_topic(me.as_bytes(), &salt));
         let relays = self.inner.relays.lock().unwrap().clone();
         self.inner.store.add_space(topic, &relays)?;
         let space = self.inner.clone().subscribe(topic, vec![]).await?;
+        space
+            .publish(EventBody::Genesis {
+                salt,
+                kem_pk: self.inner.kem.public_bytes(),
+            })
+            .await?;
+        let key = SpaceKey::generate();
+        let wrapped = crypto::wrap_key(
+            &self.inner.kem.public_bytes(),
+            &key,
+            &crypto::wrap_aad(topic.as_bytes(), me.as_bytes(), 0),
+        )?;
+        space
+            .publish(EventBody::Epoch {
+                epoch: 0,
+                keys: vec![(*me.as_bytes(), wrapped)],
+            })
+            .await?;
         space.rename(name).await?;
         space.create_room("general", RoomKind::Text).await?;
         space.create_room("lounge", RoomKind::Voice).await?;
         Ok(space)
     }
 
+    /// Redeems an invite ticket: proves the invite secret to a member, receives the
+    /// space's history and keys, then joins its gossip.
     pub async fn join_space(&self, ticket: &SpaceTicket) -> anyhow::Result<Space> {
+        let topic = ticket.topic;
+        if let Some(space) = self.space(topic) {
+            return Ok(space);
+        }
+        let secret = ticket
+            .invite
+            .context("this ticket has no invite (it predates M1.5)")?;
         for url in &ticket.relays {
-            let is_new = {
-                let mut relays = self.inner.relays.lock().unwrap();
-                let new = !relays.contains(url);
-                if new {
-                    relays.push(url.clone());
+            self.inner.add_relay(url).await;
+        }
+
+        let me = self.id();
+        let invite_key = SecretKey::from_bytes(&secret);
+        let proof = invite_key.sign(&join_proof_message(topic.as_bytes(), me.as_bytes()));
+        let join = self.inner.sign(&Payload::Event(Event {
+            id: Ulid::generate(),
+            body: EventBody::Join {
+                invite: *invite_key.public().as_bytes(),
+                proof: proof.to_bytes().to_vec(),
+                kem_pk: self.inner.kem.public_bytes(),
+            },
+        }));
+
+        let mut last_err = anyhow!("the ticket lists no peers");
+        let mut accepted = None;
+        for peer in &ticket.peers {
+            self.inner.lookup.add_endpoint_info(peer.clone());
+            match self.inner.request_join(peer.id, topic, &join).await {
+                Ok(events) => {
+                    accepted = Some(events);
+                    break;
                 }
-                new
-            };
-            if is_new {
-                self.inner
-                    .endpoint
-                    .insert_relay(url.clone(), Arc::new(RelayConfig::from(url.clone())))
-                    .await;
+                Err(e) => {
+                    tracing::warn!("join via {} failed: {e:#}", peer.id.fmt_short());
+                    last_err = e;
+                }
             }
         }
-        self.inner.store.add_space(ticket.topic, &ticket.relays)?;
-        let mut bootstrap = Vec::with_capacity(ticket.peers.len());
-        for peer in &ticket.peers {
-            bootstrap.push(peer.id);
-            self.inner.lookup.add_endpoint_info(peer.clone());
+        let events = accepted.ok_or(last_err)?;
+
+        self.inner.store.add_space(topic, &ticket.relays)?;
+        self.inner.rt.lock().unwrap().entry(topic).or_default();
+        for bytes in &events {
+            if let Err(e) = self.inner.ingest(topic, bytes).await {
+                tracing::debug!("join history: {e:#}");
+            }
         }
-        self.inner.clone().subscribe(ticket.topic, bootstrap).await
+        self.inner.ingest(topic, &join).await.ok();
+
+        // Keys travel inside the invite, sealed under the invite secret.
+        let bundle = {
+            let rt = self.inner.rt.lock().unwrap();
+            rt.get(&topic)
+                .and_then(|rt| rt.membership.invites.get(invite_key.public().as_bytes()))
+                .map(|inv| inv.keys.clone())
+        }
+        .context("invite not found in the space's history")?;
+        for (epoch, key) in crypto::open_invite_keys(&secret, topic.as_bytes(), &bundle)? {
+            self.inner.add_key(topic, epoch, key)?;
+        }
+        ensure!(
+            self.inner
+                .rt
+                .lock()
+                .unwrap()
+                .get(&topic)
+                .is_some_and(|rt| rt.membership.is_active(&me)),
+            "the space did not accept our join"
+        );
+        self.inner.reprocess_sealed(topic).await?;
+
+        let bootstrap: Vec<EndpointId> = ticket.peers.iter().map(|p| p.id).collect();
+        let space = self.inner.clone().subscribe(topic, bootstrap).await?;
+        space.announce().await.ok();
+        Ok(space)
     }
 
     pub async fn shutdown(self) -> anyhow::Result<()> {
@@ -205,6 +351,138 @@ impl Node {
 }
 
 impl Inner {
+    async fn add_relay(&self, url: &RelayUrl) {
+        let is_new = {
+            let mut relays = self.relays.lock().unwrap();
+            let new = !relays.contains(url);
+            if new {
+                relays.push(url.clone());
+            }
+            new
+        };
+        if is_new {
+            self.endpoint
+                .insert_relay(url.clone(), Arc::new(RelayConfig::from(url.clone())))
+                .await;
+        }
+    }
+
+    fn me(&self) -> EndpointId {
+        self.endpoint.id()
+    }
+
+    /// Whether `who` is an active member of any space we're in (connection gating).
+    fn is_known_member(&self, who: &EndpointId) -> bool {
+        self.rt
+            .lock()
+            .unwrap()
+            .values()
+            .any(|rt| rt.membership.is_active(who))
+    }
+
+    fn load_rt(&self, topic: TopicId) -> anyhow::Result<()> {
+        let mut keys = BTreeMap::new();
+        for (epoch, sealed) in self.store.space_keys(topic)? {
+            keys.insert(epoch, crypto::open_local(&self.local_key, &sealed)?);
+        }
+        let membership = self.fold_membership(topic)?;
+        self.rt
+            .lock()
+            .unwrap()
+            .insert(topic, SpaceRt { membership, keys });
+        self.unwrap_my_keys(topic)?;
+        Ok(())
+    }
+
+    fn fold_membership(&self, topic: TopicId) -> anyhow::Result<Membership> {
+        let mut events = Vec::new();
+        for bytes in self.store.events_of_kinds(topic, MEMBERSHIP_KINDS)? {
+            if let Ok((author, Payload::Event(ev))) = verify(&bytes) {
+                events.push((ev.id, author, ev.body));
+            }
+        }
+        Ok(Membership::fold(topic.as_bytes(), events))
+    }
+
+    /// Unwraps any space keys addressed to us that we don't hold yet. Returns whether any were new.
+    fn unwrap_my_keys(&self, topic: TopicId) -> anyhow::Result<bool> {
+        let me = self.me();
+        let pending: Vec<(u32, Vec<u8>)> = {
+            let rt = self.rt.lock().unwrap();
+            let Some(rt) = rt.get(&topic) else {
+                return Ok(false);
+            };
+            rt.membership
+                .wrapped
+                .iter()
+                .filter(|(epoch, _)| !rt.keys.contains_key(epoch))
+                .filter_map(|(epoch, per)| per.get(&me).map(|w| (*epoch, w.clone())))
+                .collect()
+        };
+        let mut any = false;
+        for (epoch, wrapped) in pending {
+            let aad = crypto::wrap_aad(topic.as_bytes(), me.as_bytes(), epoch);
+            match self.kem.unwrap_key(&wrapped, &aad) {
+                Ok(key) => {
+                    self.add_key(topic, epoch, key)?;
+                    any = true;
+                }
+                Err(e) => tracing::warn!("cannot unwrap key for epoch {epoch}: {e:#}"),
+            }
+        }
+        Ok(any)
+    }
+
+    fn add_key(&self, topic: TopicId, epoch: u32, key: SpaceKey) -> anyhow::Result<()> {
+        self.store
+            .put_space_key(topic, epoch, &crypto::seal_local(&self.local_key, &key))?;
+        self.rt
+            .lock()
+            .unwrap()
+            .entry(topic)
+            .or_default()
+            .keys
+            .insert(epoch, key);
+        Ok(())
+    }
+
+    fn current_key(&self, topic: TopicId) -> Option<(u32, SpaceKey)> {
+        let rt = self.rt.lock().unwrap();
+        let rt = rt.get(&topic)?;
+        let epoch = rt.membership.epoch?;
+        rt.keys.get(&epoch).map(|k| (epoch, *k))
+    }
+
+    fn members(&self, topic: TopicId) -> anyhow::Result<Vec<Member>> {
+        let names: HashMap<EndpointId, crate::store::NameRecord> = self
+            .store
+            .members(topic)?
+            .into_iter()
+            .map(|m| (m.id, m))
+            .collect();
+        let rt = self.rt.lock().unwrap();
+        let Some(rt) = rt.get(&topic) else {
+            return Ok(vec![]);
+        };
+        let mut out: Vec<Member> = rt
+            .membership
+            .active_members()
+            .map(|(id, state)| {
+                let known = names.get(id);
+                Member {
+                    id: *id,
+                    name: known
+                        .map(|m| m.name.clone())
+                        .unwrap_or_else(|| id.fmt_short().to_string()),
+                    hue: known.and_then(|m| m.hue),
+                    role: state.role,
+                }
+            })
+            .collect();
+        out.sort_by_key(|m| m.name.to_lowercase());
+        Ok(out)
+    }
+
     async fn subscribe(
         self: Arc<Self>,
         topic: TopicId,
@@ -213,10 +491,9 @@ impl Inner {
         if let Some(space) = self.spaces.lock().unwrap().get(&topic) {
             return Ok(space.clone());
         }
-        // Gossip never echoes our own Hello back, so record our name directly.
+        self.load_rt(topic)?;
         self.store
-            .set_name(topic, self.endpoint.id(), &self.name, Some(self.hue))?;
-        // Make known peers dialable through our relays.
+            .set_name(topic, self.me(), &self.name, Some(self.hue))?;
         let relays = self.relays.lock().unwrap().clone();
         for peer in &bootstrap {
             self.lookup.add_endpoint_info(EndpointAddr::from_parts(
@@ -240,74 +517,174 @@ impl Inner {
         let _ = self.events.send(event).await;
     }
 
-    /// Verifies, stores and announces a signed payload. Unknown events are emitted once.
+    fn try_open(
+        &self,
+        topic: TopicId,
+        author: EndpointId,
+        id: Ulid,
+        sealed: &Sealed,
+    ) -> Option<Content> {
+        let key = *self
+            .rt
+            .lock()
+            .unwrap()
+            .get(&topic)?
+            .keys
+            .get(&sealed.epoch)?;
+        let aad = crypto::aad(topic.as_bytes(), author.as_bytes(), Some(&id.to_bytes()));
+        let plain = crypto::open(&key, sealed, &aad).ok()?;
+        Content::decode(&plain).ok()
+    }
+
+    fn active_at(&self, topic: TopicId, author: &EndpointId, id: Ulid) -> bool {
+        self.rt
+            .lock()
+            .unwrap()
+            .get(&topic)
+            .is_some_and(|rt| rt.membership.active_at(author, id))
+    }
+
+    /// Verifies, stores and announces a signed payload. New things are emitted once.
     async fn ingest(&self, topic: TopicId, bytes: &[u8]) -> anyhow::Result<()> {
         let (author, payload) = verify(bytes)?;
         match payload {
-            Payload::Hello { name } => self.named(topic, author, name, None).await?,
-            Payload::Presence { name, hue } => {
-                self.named(topic, author, name, Some(hue % 360)).await?
+            Payload::Presence(sealed) => {
+                let key = {
+                    let rt = self.rt.lock().unwrap();
+                    let rt = rt.get(&topic).context("unknown space")?;
+                    ensure!(
+                        rt.membership.is_active(&author),
+                        "presence from a non-member"
+                    );
+                    *rt.keys.get(&sealed.epoch).context("no key for presence")?
+                };
+                let info = PresenceInfo::decode(&crypto::open(
+                    &key,
+                    &sealed,
+                    &crypto::aad(topic.as_bytes(), author.as_bytes(), None),
+                )?)?;
+                let hue = info.hue % 360;
+                if self.store.set_name(topic, author, &info.name, Some(hue))? {
+                    self.emit(CoreEvent::PeerNamed {
+                        space: topic,
+                        peer: author,
+                        name: info.name,
+                        hue: Some(hue),
+                    })
+                    .await;
+                }
+            }
+            Payload::Event(Event {
+                id,
+                body: EventBody::Content(sealed),
+            }) => {
+                let content = self.try_open(topic, author, id, &sealed);
+                let kind = if content.is_some() {
+                    "content"
+                } else {
+                    "sealed"
+                };
+                if self
+                    .store
+                    .insert_event(topic, author, id, kind, content.as_ref(), bytes)?
+                    && let Some(content) = content
+                    && self.active_at(topic, &author, id)
+                {
+                    self.emit_content(topic, author, id, content).await?;
+                }
             }
             Payload::Event(Event { id, body }) => {
-                if !self.store.insert_event(topic, author, id, &body, bytes)? {
-                    return Ok(());
+                if self
+                    .store
+                    .insert_event(topic, author, id, kind_of(&body), None, bytes)?
+                {
+                    self.refresh_membership(topic).await?;
                 }
-                let event = match body {
-                    EventBody::Chat { room, text } => {
-                        let member = self.store.member(topic, author)?;
-                        CoreEvent::Message {
-                            space: topic,
-                            message: ChatMessage {
-                                id,
-                                room,
-                                author,
-                                author_name: member.as_ref().map(|m| m.name.clone()),
-                                author_hue: member.and_then(|m| m.hue),
-                                text,
-                            },
-                        }
-                    }
-                    EventBody::CreateRoom { room, name, kind } => CoreEvent::RoomCreated {
-                        space: topic,
-                        room: Room {
-                            id: room,
-                            name,
-                            kind,
-                        },
-                    },
-                    EventBody::SpaceName { .. } => {
-                        let name = self
-                            .store
-                            .spaces()?
-                            .into_iter()
-                            .find(|s| s.id == topic)
-                            .map(|s| s.name)
-                            .unwrap_or_default();
-                        CoreEvent::SpaceRenamed { space: topic, name }
-                    }
-                };
-                self.emit(event).await;
             }
         }
         Ok(())
     }
 
-    async fn named(
+    async fn refresh_membership(&self, topic: TopicId) -> anyhow::Result<()> {
+        let membership = self.fold_membership(topic)?;
+        self.rt.lock().unwrap().entry(topic).or_default().membership = membership;
+        if self.unwrap_my_keys(topic)? {
+            self.reprocess_sealed(topic).await?;
+        }
+        let members = self.members(topic)?;
+        self.emit(CoreEvent::MembersChanged {
+            space: topic,
+            members,
+        })
+        .await;
+        Ok(())
+    }
+
+    /// Decrypts stored content that arrived before we had its key.
+    async fn reprocess_sealed(&self, topic: TopicId) -> anyhow::Result<()> {
+        for bytes in self.store.events_of_kinds(topic, &["sealed"])? {
+            let Ok((
+                author,
+                Payload::Event(Event {
+                    id,
+                    body: EventBody::Content(sealed),
+                }),
+            )) = verify(&bytes)
+            else {
+                continue;
+            };
+            if let Some(content) = self.try_open(topic, author, id, &sealed) {
+                self.store.set_content(topic, id, &content)?;
+                if self.active_at(topic, &author, id) {
+                    self.emit_content(topic, author, id, content).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn emit_content(
         &self,
         topic: TopicId,
-        peer: EndpointId,
-        name: String,
-        hue: Option<u16>,
+        author: EndpointId,
+        id: Ulid,
+        content: Content,
     ) -> anyhow::Result<()> {
-        if self.store.set_name(topic, peer, &name, hue)? {
-            self.emit(CoreEvent::PeerNamed {
+        let event = match content {
+            Content::Chat { room, text } => {
+                let member = self.store.member(topic, author)?;
+                CoreEvent::Message {
+                    space: topic,
+                    message: ChatMessage {
+                        id,
+                        room,
+                        author,
+                        author_name: member.as_ref().map(|m| m.name.clone()),
+                        author_hue: member.and_then(|m| m.hue),
+                        text,
+                    },
+                }
+            }
+            Content::CreateRoom { room, name, kind } => CoreEvent::RoomCreated {
                 space: topic,
-                peer,
-                name,
-                hue,
-            })
-            .await;
-        }
+                room: Room {
+                    id: room,
+                    name,
+                    kind,
+                },
+            },
+            Content::SpaceName { .. } => {
+                let name = self
+                    .store
+                    .spaces()?
+                    .into_iter()
+                    .find(|s| s.id == topic)
+                    .map(|s| s.name)
+                    .unwrap_or_default();
+                CoreEvent::SpaceRenamed { space: topic, name }
+            }
+        };
+        self.emit(event).await;
         Ok(())
     }
 
@@ -320,6 +697,34 @@ impl Inner {
             data,
         }
         .encode()
+    }
+
+    async fn request_join(
+        &self,
+        peer: EndpointId,
+        topic: TopicId,
+        join: &[u8],
+    ) -> anyhow::Result<Vec<Vec<u8>>> {
+        let conn = self
+            .endpoint
+            .connect(EndpointAddr::new(peer), JOIN_ALPN)
+            .await?;
+        let (mut send, mut recv) = conn.open_bi().await?;
+        send.write_all(
+            &JoinRequest {
+                topic: *topic.as_bytes(),
+                join: join.to_vec(),
+            }
+            .encode(),
+        )
+        .await?;
+        send.finish()?;
+        let response = JoinResponse::decode(&recv.read_to_end(MAX_SYNC_RESPONSE).await?)?;
+        conn.close(0u32.into(), b"done");
+        match response {
+            JoinResponse::Accepted { events } => Ok(events),
+            JoinResponse::Rejected { reason } => bail!("invite rejected: {reason}"),
+        }
     }
 
     /// Pulls the events of `topic` we're missing from `peer`.
@@ -351,6 +756,18 @@ impl Inner {
     }
 }
 
+fn kind_of(body: &EventBody) -> &'static str {
+    match body {
+        EventBody::Genesis { .. } => "genesis",
+        EventBody::Invite { .. } => "invite",
+        EventBody::RevokeInvite { .. } => "revoke",
+        EventBody::Join { .. } => "join",
+        EventBody::Remove { .. } => "remove",
+        EventBody::Epoch { .. } => "epoch",
+        EventBody::Content(_) => "sealed",
+    }
+}
+
 /// A joined space. Cheap to clone.
 #[derive(Clone)]
 pub struct Space {
@@ -364,24 +781,42 @@ impl Space {
         self.topic
     }
 
-    /// A ticket others can use to join: our address plus a few recently seen members.
-    pub fn ticket(&self) -> SpaceTicket {
+    fn ticket_with(&self, invite: [u8; 32]) -> SpaceTicket {
         let relays = self.inner.relays.lock().unwrap().clone();
-        // Include our relays explicitly: right after startup the endpoint may not
-        // have connected to its home relay yet.
+        // Our relays explicitly: right after startup the endpoint may not have a home relay yet.
         let mut me_addr = self.inner.endpoint.addr();
         me_addr
             .addrs
             .extend(relays.iter().cloned().map(TransportAddr::Relay));
         let mut peers = vec![me_addr];
-        let me = self.inner.endpoint.id();
-        for peer in self
+        let me = self.inner.me();
+        let admins: Vec<EndpointId> = self
+            .inner
+            .rt
+            .lock()
+            .unwrap()
+            .get(&self.topic)
+            .map(|rt| {
+                rt.membership
+                    .active_members()
+                    .filter(|(id, m)| **id != me && m.role >= Role::Admin)
+                    .map(|(id, _)| *id)
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Other admins and recently seen members can also redeem the invite.
+        let recent = self
             .inner
             .store
             .recent_peers(self.topic, 3)
-            .unwrap_or_default()
+            .unwrap_or_default();
+        for peer in admins
+            .into_iter()
+            .chain(recent)
+            .filter(|p| *p != me)
+            .take(3)
         {
-            if peer != me {
+            if !peers.iter().any(|a| a.id == peer) {
                 peers.push(EndpointAddr::from_parts(
                     peer,
                     relays.iter().cloned().map(TransportAddr::Relay),
@@ -392,11 +827,132 @@ impl Space {
             topic: self.topic,
             peers,
             relays,
+            invite: Some(invite),
         }
     }
 
+    /// The newest invite of ours that still works, or a fresh one.
+    pub async fn invite_ticket(&self) -> anyhow::Result<SpaceTicket> {
+        let now = now_ms();
+        for (invite, sealed) in self.inner.store.my_invites(self.topic)? {
+            let usable = self
+                .inner
+                .rt
+                .lock()
+                .unwrap()
+                .get(&self.topic)
+                .is_some_and(|rt| {
+                    rt.membership.invites.get(&invite).is_some_and(|inv| {
+                        !inv.revoked
+                            && inv.uses_left > 0
+                            && inv.expires_ms > now
+                            && Some(inv.epoch) == rt.membership.epoch
+                    })
+                });
+            if usable {
+                let secret = crypto::open_local(&self.inner.local_key, &sealed)?;
+                return Ok(self.ticket_with(secret.0));
+            }
+        }
+        self.create_invite(Role::Member, INVITE_TTL, INVITE_USES)
+            .await
+    }
+
+    pub async fn create_invite(
+        &self,
+        role: Role,
+        ttl: Duration,
+        uses: u16,
+    ) -> anyhow::Result<SpaceTicket> {
+        let (epoch, keys) = {
+            let rt = self.inner.rt.lock().unwrap();
+            let rt = rt.get(&self.topic).context("unknown space")?;
+            ensure!(
+                rt.membership.is_admin(&self.inner.me()),
+                "only admins can invite"
+            );
+            let epoch = rt.membership.epoch.context("space has no key yet")?;
+            (
+                epoch,
+                rt.keys.iter().map(|(e, k)| (*e, *k)).collect::<Vec<_>>(),
+            )
+        };
+        let invite_key = SecretKey::generate();
+        let secret = invite_key.to_bytes();
+        let invite = *invite_key.public().as_bytes();
+        self.publish(EventBody::Invite {
+            invite,
+            role,
+            expires_ms: now_ms() + ttl.as_millis() as u64,
+            uses,
+            epoch,
+            keys: crypto::seal_invite_keys(&secret, self.topic.as_bytes(), &keys),
+        })
+        .await?;
+        self.inner.store.put_my_invite(
+            self.topic,
+            &invite,
+            &crypto::seal_local(&self.inner.local_key, &SpaceKey(secret)),
+        )?;
+        Ok(self.ticket_with(secret))
+    }
+
+    /// Revokes every invite we created and issues a new one.
+    pub async fn renew_invite(&self) -> anyhow::Result<SpaceTicket> {
+        for (invite, _) in self.inner.store.my_invites(self.topic)? {
+            let live = self
+                .inner
+                .rt
+                .lock()
+                .unwrap()
+                .get(&self.topic)
+                .is_some_and(|rt| {
+                    rt.membership
+                        .invites
+                        .get(&invite)
+                        .is_some_and(|inv| !inv.revoked)
+                });
+            if live {
+                self.publish(EventBody::RevokeInvite { invite }).await?;
+            }
+        }
+        self.create_invite(Role::Member, INVITE_TTL, INVITE_USES)
+            .await
+    }
+
+    /// Removes a member and rotates the space key so they can't read what follows.
+    pub async fn remove_member(&self, member: EndpointId) -> anyhow::Result<()> {
+        self.publish(EventBody::Remove {
+            member: *member.as_bytes(),
+        })
+        .await?;
+        let (epoch, recipients) = {
+            let rt = self.inner.rt.lock().unwrap();
+            let rt = rt.get(&self.topic).context("unknown space")?;
+            ensure!(
+                !rt.membership.is_active(&member),
+                "removal was not accepted"
+            );
+            let next = rt.membership.epoch.map_or(0, |e| e + 1);
+            let recipients: Vec<(EndpointId, Vec<u8>)> = rt
+                .membership
+                .active_members()
+                .map(|(id, m)| (*id, m.kem_pk.clone()))
+                .collect();
+            (next, recipients)
+        };
+        let key = SpaceKey::generate();
+        let mut keys = Vec::with_capacity(recipients.len());
+        for (who, kem_pk) in recipients {
+            let aad = crypto::wrap_aad(self.topic.as_bytes(), who.as_bytes(), epoch);
+            keys.push((*who.as_bytes(), crypto::wrap_key(&kem_pk, &key, &aad)?));
+        }
+        self.publish(EventBody::Epoch { epoch, keys }).await?;
+        Ok(())
+    }
+
     pub async fn send_chat(&self, room: &str, text: &str) -> anyhow::Result<Ulid> {
-        self.publish(EventBody::Chat {
+        self.publish_content(Content::Chat {
             room: room.to_owned(),
             text: text.to_owned(),
         })
@@ -405,7 +961,7 @@ impl Space {
 
     pub async fn create_room(&self, name: &str, kind: RoomKind) -> anyhow::Result<String> {
         let room = Ulid::generate().to_string().to_lowercase();
-        self.publish(EventBody::CreateRoom {
+        self.publish_content(Content::CreateRoom {
             room: room.clone(),
             name: name.to_owned(),
             kind,
@@ -415,31 +971,66 @@ impl Space {
     }
 
     pub async fn rename(&self, name: &str) -> anyhow::Result<()> {
-        self.publish(EventBody::SpaceName {
+        self.publish_content(Content::SpaceName {
             name: name.to_owned(),
         })
         .await?;
         Ok(())
     }
 
-    /// Stores the event locally (emitting it to our own UI) and broadcasts it.
-    async fn publish(&self, body: EventBody) -> anyhow::Result<Ulid> {
+    async fn publish_content(&self, content: Content) -> anyhow::Result<Ulid> {
+        let (epoch, key) = self
+            .inner
+            .current_key(self.topic)
+            .context("no space key yet; wait for a member to come online")?;
         let id = Ulid::generate();
+        let aad = crypto::aad(
+            self.topic.as_bytes(),
+            self.inner.me().as_bytes(),
+            Some(&id.to_bytes()),
+        );
+        let sealed = crypto::seal(&key, epoch, &aad, &content.encode());
+        self.publish_with_id(id, EventBody::Content(sealed)).await
+    }
+
+    async fn publish(&self, body: EventBody) -> anyhow::Result<Ulid> {
+        self.publish_with_id(Ulid::generate(), body).await
+    }
+
+    /// Stores the event locally (emitting it to our own UI) and broadcasts it.
+    async fn publish_with_id(&self, id: Ulid, body: EventBody) -> anyhow::Result<Ulid> {
         let bytes = self.inner.sign(&Payload::Event(Event { id, body }));
         self.inner.ingest(self.topic, &bytes).await?;
-        // With no neighbors this reaches nobody; peers get it later via sync.
+        // With no neighbors this reaches nobody; members get it later via sync.
         self.sender.broadcast(bytes.into()).await?;
         Ok(id)
     }
 
     async fn announce(&self) -> anyhow::Result<()> {
-        let bytes = self.inner.sign(&Payload::Presence {
+        let Some((epoch, key)) = self.inner.current_key(self.topic) else {
+            return Ok(());
+        };
+        let info = PresenceInfo {
             name: self.inner.name.clone(),
             hue: self.inner.hue,
-        });
+        };
+        let aad = crypto::aad(self.topic.as_bytes(), self.inner.me().as_bytes(), None);
+        let bytes = self.inner.sign(&Payload::Presence(crypto::seal(
+            &key,
+            epoch,
+            &aad,
+            &info.encode(),
+        )));
         self.sender.broadcast(bytes.into()).await?;
         Ok(())
     }
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
 }
 
 fn verify(bytes: &[u8]) -> anyhow::Result<(EndpointId, Payload)> {
@@ -503,7 +1094,37 @@ async fn event_loop(mut rx: GossipReceiver, space: Space) {
     }
 }
 
-/// Serves [`SyncRequest`]s for spaces we've joined.
+fn accept_err(e: impl std::fmt::Display) -> AcceptError {
+    AcceptError::from_err(std::io::Error::other(e.to_string()))
+}
+
+/// Refuses connections from anyone who isn't an active member of a space we're in.
+struct Gated<H> {
+    inner: Arc<Inner>,
+    handler: H,
+}
+
+impl<H> std::fmt::Debug for Gated<H> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Gated")
+    }
+}
+
+impl<H: ProtocolHandler> ProtocolHandler for Gated<H> {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let remote = connection.remote_id();
+        if !self.inner.is_known_member(&remote) {
+            connection.close(403u32.into(), b"not a member");
+            return Err(accept_err(format!(
+                "refused non-member {}",
+                remote.fmt_short()
+            )));
+        }
+        self.handler.accept(connection).await
+    }
+}
+
+/// Serves [`SyncRequest`]s to members of the requested space.
 struct SyncHandler(Arc<Inner>);
 
 impl std::fmt::Debug for SyncHandler {
@@ -512,12 +1133,9 @@ impl std::fmt::Debug for SyncHandler {
     }
 }
 
-fn accept_err(e: impl std::fmt::Display) -> AcceptError {
-    AcceptError::from_err(std::io::Error::other(e.to_string()))
-}
-
 impl ProtocolHandler for SyncHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let remote = connection.remote_id();
         let (mut send, mut recv) = connection.accept_bi().await?;
         let bytes = recv
             .read_to_end(MAX_SYNC_REQUEST)
@@ -525,9 +1143,15 @@ impl ProtocolHandler for SyncHandler {
             .map_err(accept_err)?;
         let request = SyncRequest::decode(&bytes).map_err(accept_err)?;
         let topic = TopicId::from_bytes(request.topic);
-        // M1: anyone who knows a joined topic may sync. M1.5 checks membership.
-        if !self.0.spaces.lock().unwrap().contains_key(&topic) {
-            return Err(accept_err("sync requested for a space we haven't joined"));
+        let allowed = self
+            .0
+            .rt
+            .lock()
+            .unwrap()
+            .get(&topic)
+            .is_some_and(|rt| rt.membership.is_active(&remote));
+        if !allowed {
+            return Err(accept_err("sync requested by a non-member"));
         }
         let events = self
             .0
@@ -540,5 +1164,237 @@ impl ProtocolHandler for SyncHandler {
         send.finish()?;
         connection.closed().await;
         Ok(())
+    }
+}
+
+/// Redeems invites. Open to everyone: the invite proof is the gate.
+struct JoinHandler(Arc<Inner>);
+
+impl std::fmt::Debug for JoinHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("JoinHandler")
+    }
+}
+
+impl JoinHandler {
+    async fn handle(
+        &self,
+        remote: EndpointId,
+        request: JoinRequest,
+    ) -> anyhow::Result<Vec<Vec<u8>>> {
+        let topic = TopicId::from_bytes(request.topic);
+        let space = self
+            .0
+            .spaces
+            .lock()
+            .unwrap()
+            .get(&topic)
+            .cloned()
+            .context("unknown space")?;
+        let (author, payload) = verify(&request.join)?;
+        ensure!(author == remote, "join must come from its author");
+        let Payload::Event(Event { id, body }) = payload else {
+            bail!("not a join event");
+        };
+        let EventBody::Join { invite, .. } = &body else {
+            bail!("not a join event");
+        };
+        {
+            let rt = self.0.rt.lock().unwrap();
+            let rt = rt.get(&topic).context("unknown space")?;
+            let inv = rt
+                .membership
+                .invites
+                .get(invite)
+                .context("unknown invite")?;
+            ensure!(inv.expires_ms > now_ms(), "invite expired");
+            // Dry run against current state.
+            rt.membership
+                .clone()
+                .apply(topic.as_bytes(), author, id, &body)
+                .map_err(|reason| anyhow!(reason))?;
+        }
+        self.0.ingest(topic, &request.join).await?;
+        space.sender.broadcast(request.join.clone().into()).await?;
+        self.0.store.events_missing(topic, &[])
+    }
+}
+
+impl ProtocolHandler for JoinHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let remote = connection.remote_id();
+        let (mut send, mut recv) = connection.accept_bi().await?;
+        let bytes = recv
+            .read_to_end(MAX_SYNC_REQUEST)
+            .await
+            .map_err(accept_err)?;
+        let response = match JoinRequest::decode(&bytes) {
+            Ok(request) => match self.handle(remote, request).await {
+                Ok(events) => JoinResponse::Accepted { events },
+                Err(e) => JoinResponse::Rejected {
+                    reason: format!("{e:#}"),
+                },
+            },
+            Err(e) => JoinResponse::Rejected {
+                reason: format!("bad request: {e}"),
+            },
+        };
+        send.write_all(&response.encode())
+            .await
+            .map_err(accept_err)?;
+        send.finish()?;
+        connection.closed().await;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn node(name: &str) -> (Node, mpsc::Receiver<CoreEvent>) {
+        Node::spawn(NodeConfig {
+            identity: Identity::generate(),
+            name: name.into(),
+            hue: 10,
+            relays: vec![],
+            bind_port: 0,
+            data_dir: None,
+        })
+        .await
+        .unwrap()
+    }
+
+    async fn wait_for<F: Fn(&CoreEvent) -> bool>(
+        rx: &mut mpsc::Receiver<CoreEvent>,
+        f: F,
+    ) -> CoreEvent {
+        tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                let ev = rx.recv().await.expect("events channel closed");
+                if f(&ev) {
+                    return ev;
+                }
+            }
+        })
+        .await
+        .expect("timed out waiting for event")
+    }
+
+    fn general(node: &Node, space: SpaceId) -> String {
+        node.rooms(space)
+            .unwrap()
+            .into_iter()
+            .find(|r| r.name == "general")
+            .unwrap()
+            .id
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invite_join_chat_and_remove() {
+        let (alice, mut alice_rx) = node("alice").await;
+        let (bob, mut bob_rx) = node("bob").await;
+
+        let space = alice.create_space("friends").await.unwrap();
+        let ticket = space.invite_ticket().await.unwrap();
+        let ticket: SpaceTicket = ticket.to_string().parse().unwrap();
+
+        let bob_space = bob.join_space(&ticket).await.unwrap();
+        assert_eq!(
+            bob.spaces().unwrap()[0].name,
+            "friends",
+            "bob decrypted the space name"
+        );
+        let room = general(&bob, bob_space.id());
+
+        bob_space.send_chat(&room, "hi alice").await.unwrap();
+        let ev = wait_for(&mut alice_rx, |e| matches!(e, CoreEvent::Message { .. })).await;
+        let CoreEvent::Message { message, .. } = ev else {
+            unreachable!()
+        };
+        assert_eq!(message.text, "hi alice");
+        assert_eq!(message.author, bob.id());
+
+        // Alice removes Bob; the key rotates and Bob can't read what follows.
+        space.remove_member(bob.id()).await.unwrap();
+        assert!(
+            !alice
+                .members(space.id())
+                .unwrap()
+                .iter()
+                .any(|m| m.id == bob.id())
+        );
+        let room_a = general(&alice, space.id());
+        space.send_chat(&room_a, "after removal").await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        while let Ok(ev) = bob_rx.try_recv() {
+            if let CoreEvent::Message { message, .. } = ev {
+                assert_ne!(
+                    message.text, "after removal",
+                    "removed member must not decrypt new messages"
+                );
+            }
+        }
+        assert!(
+            bob.inner
+                .current_key(space.id())
+                .is_none_or(|(epoch, _)| epoch == 0)
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn invite_uses_are_enforced() {
+        let (alice, _rx) = node("alice").await;
+        let (bob, _b) = node("bob").await;
+        let (carol, _c) = node("carol").await;
+        let space = alice.create_space("s").await.unwrap();
+        let ticket = space
+            .create_invite(Role::Member, INVITE_TTL, 1)
+            .await
+            .unwrap();
+        bob.join_space(&ticket).await.unwrap();
+        assert!(
+            carol.join_space(&ticket).await.is_err(),
+            "second use must be rejected"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn classical_only_peers_are_refused() {
+        let (alice, _rx) = node("alice").await;
+        let mut classical = (*iroh_relay::tls::default_provider()).clone();
+        classical
+            .kx_groups
+            .retain(|g| g.name() != rustls::NamedGroup::X25519MLKEM768);
+        let old = Endpoint::builder(presets::Minimal)
+            .crypto_provider(Arc::new(classical))
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .unwrap();
+        let addr = alice.inner.endpoint.addr();
+        let result =
+            tokio::time::timeout(Duration::from_secs(10), old.connect(addr, JOIN_ALPN)).await;
+        assert!(
+            !matches!(result, Ok(Ok(_))),
+            "a peer without X25519MLKEM768 must not complete a handshake"
+        );
+
+        // Control: the same dial with iroh's default (hybrid-capable) provider succeeds,
+        // so the failure above is the key exchange and not something else.
+        let modern = Endpoint::builder(presets::Minimal)
+            .relay_mode(RelayMode::Disabled)
+            .bind()
+            .await
+            .unwrap();
+        let ok = tokio::time::timeout(
+            Duration::from_secs(10),
+            modern.connect(alice.inner.endpoint.addr(), JOIN_ALPN),
+        )
+        .await;
+        assert!(
+            matches!(ok, Ok(Ok(_))),
+            "control connection must succeed: {ok:?}"
+        );
     }
 }

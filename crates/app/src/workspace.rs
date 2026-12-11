@@ -8,7 +8,7 @@ use std::{
 };
 
 use budz_core::{
-    ChatMessage, CoreEvent, EndpointId, Profile, RelayUrl, Room, RoomKind, SpaceId,
+    ChatMessage, CoreEvent, EndpointId, Profile, RelayUrl, Role, Room, RoomKind, SpaceId,
     service::{Command, ServiceEvent, ServiceHandle, SpaceSnapshot},
 };
 use gpui::{
@@ -47,7 +47,11 @@ struct SpaceState {
     unread: HashSet<String>,
     mentions: HashMap<String, u32>,
     online: HashSet<EndpointId>,
+    /// Display names, including people who have since left.
     members: HashMap<EndpointId, MemberInfo>,
+    /// Active members and their roles.
+    roles: HashMap<EndpointId, Role>,
+    my_role: Option<Role>,
 }
 
 impl SpaceState {
@@ -70,6 +74,14 @@ enum Overlay {
     None,
     Onboarding(Entity<Onboarding>, #[allow(dead_code)] Subscription),
     Settings(SettingsTab),
+}
+
+struct MemberMenu {
+    space: SpaceId,
+    member: EndpointId,
+    name: String,
+    can_remove: bool,
+    pos: gpui::Point<gpui::Pixels>,
 }
 
 struct Invite {
@@ -113,12 +125,15 @@ pub struct Workspace {
     relay_input: Entity<TextInput>,
     overlay: Overlay,
     invite: Option<Invite>,
+    menu: Option<MemberMenu>,
     open_invite_for_next_space: bool,
     toasts: Vec<Toast>,
     next_toast: u64,
     conn: Conn,
     muted: bool,
     deafened: bool,
+    /// Set when we learn we were removed from a space; shown as a toast.
+    removed_notice: Option<String>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -197,12 +212,14 @@ impl Workspace {
             relay_input,
             overlay: Overlay::None,
             invite: None,
+            menu: None,
             open_invite_for_next_space: false,
             toasts: Vec::new(),
             next_toast: 0,
             conn: Conn::Starting,
             muted: false,
             deafened: false,
+            removed_notice: None,
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -234,6 +251,8 @@ impl Workspace {
             unread: HashSet::new(),
             mentions: HashMap::new(),
             online: HashSet::new(),
+            roles: snap.members.iter().map(|m| (m.id, m.role)).collect(),
+            my_role: snap.my_role,
             members: snap
                 .members
                 .into_iter()
@@ -382,7 +401,7 @@ impl Workspace {
     }
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.invite.take().is_some() {
+        if self.menu.take().is_some() || self.invite.take().is_some() {
         } else if let Overlay::Settings(_) = self.overlay {
             self.overlay = Overlay::None;
         } else if matches!(self.overlay, Overlay::Onboarding(..)) && !self.spaces.is_empty() {
@@ -499,7 +518,12 @@ impl Workspace {
                     inv.ticket = Some(ticket);
                 }
             }
-            ServiceEvent::Core(ev) => self.on_core(ev),
+            ServiceEvent::Core(ev) => {
+                self.on_core(ev);
+                if let Some(name) = self.removed_notice.take() {
+                    self.toast(ToastKind::Err, format!("You were removed from {name}"), cx);
+                }
+            }
             ServiceEvent::Error(e) => {
                 if let Overlay::Onboarding(ob, _) = &self.overlay {
                     ob.update(cx, |o, cx| o.set_joining(false, cx));
@@ -562,6 +586,23 @@ impl Workspace {
             } => {
                 if let Some(s) = self.space_mut(space) {
                     s.members.insert(peer, MemberInfo { name, hue });
+                }
+            }
+            CoreEvent::MembersChanged { space, members } => {
+                let me = self.me;
+                if let Some(s) = self.space_mut(space) {
+                    s.roles = members.iter().map(|m| (m.id, m.role)).collect();
+                    for m in members {
+                        s.members.entry(m.id).or_insert(MemberInfo {
+                            name: m.name,
+                            hue: m.hue,
+                        });
+                    }
+                    let was_member = s.my_role.is_some();
+                    s.my_role = me.and_then(|me| s.roles.get(&me).copied());
+                    if was_member && s.my_role.is_none() {
+                        self.removed_notice = Some(s.name.clone());
+                    }
                 }
             }
             CoreEvent::Lagged { .. } => {}
@@ -834,10 +875,12 @@ impl Workspace {
                             space.name.clone()
                         }),
                 )
-                .child(
-                    icon_button(t, "sidebar-invite", "user-plus", 28., IconState::Normal)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),
-                ),
+                .when(space.my_role >= Some(Role::Admin), |d| {
+                    d.child(
+                        icon_button(t, "sidebar-invite", "user-plus", 28., IconState::Normal)
+                            .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),
+                    )
+                }),
         );
 
         let mut rooms = div()
@@ -1075,6 +1118,9 @@ impl Workspace {
             .map(|r| r.name.clone())
             .unwrap_or_default();
 
+        let is_admin = self
+            .active()
+            .is_some_and(|s| s.my_role >= Some(Role::Admin));
         let banner = match &self.conn {
             Conn::Failed(e) => Some(
                 div()
@@ -1118,10 +1164,12 @@ impl Workspace {
                     .child(room.clone()),
             )
             .child(div().flex_1())
-            .child(
-                icon_button(t, "header-invite", "user-plus", 30., IconState::Normal)
-                    .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),
-            )
+            .when(is_admin, |d| {
+                d.child(
+                    icon_button(t, "header-invite", "user-plus", 30., IconState::Normal)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),
+                )
+            })
             .child(
                 icon_button(
                     t,
@@ -1257,7 +1305,7 @@ impl Workspace {
             .flex()
             .bg(t.bg2)
             .child(chat)
-            .when(show_members, |d| d.child(self.render_members(t)))
+            .when(show_members, |d| d.child(self.render_members(t, cx)))
     }
 
     fn render_message(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1397,7 +1445,7 @@ impl Workspace {
         }
     }
 
-    fn render_members(&self, t: &Theme) -> impl IntoElement {
+    fn render_members(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = div()
             .id("members")
             .w(px(225.))
@@ -1414,43 +1462,60 @@ impl Workspace {
         let Some(space) = self.active() else {
             return col;
         };
+        let space_id = space.id;
+        let i_admin = space.my_role >= Some(Role::Admin);
 
-        let mut online: Vec<(EndpointId, String, u16)> = Vec::new();
-        let mut offline: Vec<(EndpointId, String, u16)> = Vec::new();
-        if let Some(me) = self.me {
-            online.push((me, self.my_name.clone(), self.my_hue));
+        struct Row {
+            id: EndpointId,
+            name: String,
+            hue: u16,
+            role: Role,
         }
-        for (id, m) in &space.members {
-            if Some(*id) == self.me {
-                continue;
-            }
-            let hue = m.hue.unwrap_or_else(|| theme::hue_for_key(id.as_bytes()));
-            if space.online.contains(id) {
-                online.push((*id, m.name.clone(), hue));
+        let mut online = Vec::new();
+        let mut offline = Vec::new();
+        for (id, role) in &space.roles {
+            let (name, hue) = if Some(*id) == self.me {
+                (self.my_name.clone(), self.my_hue)
             } else {
-                offline.push((*id, m.name.clone(), hue));
+                let m = space.members.get(id);
+                (
+                    m.map(|m| m.name.clone())
+                        .unwrap_or_else(|| id.fmt_short().to_string()),
+                    m.and_then(|m| m.hue)
+                        .unwrap_or_else(|| theme::hue_for_key(id.as_bytes())),
+                )
+            };
+            let row = Row {
+                id: *id,
+                name,
+                hue,
+                role: *role,
+            };
+            if Some(*id) == self.me || space.online.contains(id) {
+                online.push(row);
+            } else {
+                offline.push(row);
             }
         }
-        for id in &space.online {
-            if !space.members.contains_key(id) {
-                online.push((
-                    *id,
-                    id.fmt_short().to_string(),
-                    theme::hue_for_key(id.as_bytes()),
-                ));
-            }
-        }
-        let skip_me = 1.min(online.len());
-        online[skip_me..].sort_by_key(|a| a.1.to_lowercase());
-        offline.sort_by_key(|a| a.1.to_lowercase());
+        let me = self.me;
+        online.sort_by_key(|r| (Some(r.id) != me, r.name.to_lowercase()));
+        offline.sort_by_key(|r| r.name.to_lowercase());
 
-        let row = |name: String, hue: u16, on: bool| {
-            let mut o = AvatarOpts::new(26., hue, t.bg1);
+        let render_row = |r: Row, on: bool, cx: &mut Context<Self>| {
+            let mut o = AvatarOpts::new(26., r.hue, t.bg1);
             o.status = Some(if on { Status::Online } else { Status::Offline });
             o.dim = !on;
             o.pattern = self.prefs.pattern_avatars;
             let hover = t.bg_hover;
+            let caption = match r.role {
+                Role::Owner => Some("owner"),
+                Role::Admin => Some("admin"),
+                Role::Member => None,
+            };
+            let can_remove = i_admin && r.role != Role::Owner && Some(r.id) != me;
+            let (member, name) = (r.id, r.name.clone());
             div()
+                .id(SharedString::from(format!("member-{}", r.id)))
                 .py(px(5.))
                 .px(px(8.))
                 .flex()
@@ -1458,14 +1523,30 @@ impl Workspace {
                 .gap(px(10.))
                 .rounded(px(6.))
                 .hover(move |s| s.bg(hover))
-                .child(avatar(t, &name, o))
+                .child(avatar(t, &r.name, o))
                 .child(
                     div()
+                        .flex_1()
+                        .min_w(px(0.))
                         .text_size(px(13.))
                         .font_weight(FontWeight::MEDIUM)
                         .text_color(if on { t.text } else { t.text3 })
                         .text_ellipsis()
-                        .child(name),
+                        .child(r.name),
+                )
+                .children(caption.map(|c| div().text_size(px(11.)).text_color(t.text3).child(c)))
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        this.menu = Some(MemberMenu {
+                            space: space_id,
+                            member,
+                            name: name.clone(),
+                            can_remove,
+                            pos: ev.position,
+                        });
+                        cx.notify();
+                    }),
                 )
         };
         col = col.child(
@@ -1475,8 +1556,8 @@ impl Workspace {
                 .pb(px(4.))
                 .child(section_label(t, format!("ONLINE — {}", online.len()))),
         );
-        for (_, name, hue) in online {
-            col = col.child(row(name, hue, true));
+        for r in online {
+            col = col.child(render_row(r, true, cx));
         }
         if !offline.is_empty() {
             col = col.child(
@@ -1486,11 +1567,120 @@ impl Workspace {
                     .pb(px(4.))
                     .child(section_label(t, format!("OFFLINE — {}", offline.len()))),
             );
-            for (_, name, hue) in offline {
-                col = col.child(row(name, hue, false));
+            for r in offline {
+                col = col.child(render_row(r, false, cx));
             }
         }
         col
+    }
+
+    /// Right-click menu on a member (SPEC §4.13, without voice controls yet).
+    fn render_menu(
+        &self,
+        t: &Theme,
+        menu: &MemberMenu,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let size = window.viewport_size();
+        let x = menu.pos.x.min(size.width - px(250.));
+        let y = menu.pos.y.min(size.height - px(140.));
+        let item = |id: &'static str, icon_name: &'static str, label: &'static str, color: Rgba| {
+            let hover = t.bg_hover;
+            div()
+                .id(id)
+                .h(px(30.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(5.))
+                .text_size(px(13.))
+                .text_color(color)
+                .cursor_pointer()
+                .hover(move |s| s.bg(hover))
+                .child(icon(icon_name, 15., color))
+                .child(label)
+        };
+        let member = menu.member;
+        let space = menu.space;
+        let name = menu.name.clone();
+        div()
+            .id("menu-catcher")
+            .absolute()
+            .size_full()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.notify();
+            }))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, _, _, cx| {
+                    this.menu = None;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .id("member-menu")
+                    .absolute()
+                    .left(x)
+                    .top(y)
+                    .w(px(240.))
+                    .p(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .bg(t.bg2)
+                    .shadow(vec![shadow(t)])
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .p(px(8.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(
+                                div()
+                                    .text_size(px(13.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(menu.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(10.))
+                                    .text_color(t.text3)
+                                    .child(short_id(&menu.member)),
+                            ),
+                    )
+                    .child(div().my(px(2.)).h(px(1.)).bg(t.border))
+                    .child(
+                        item("menu-copy-id", "copy", "Copy node ID", t.text).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                    member.to_string(),
+                                ));
+                                this.menu = None;
+                                this.toast(ToastKind::Ok, "Node ID copied", cx);
+                            },
+                        )),
+                    )
+                    .when(menu.can_remove, |d| {
+                        d.child(
+                            item("menu-remove", "trash-2", "Remove from space", t.danger_text)
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.svc.send(Command::RemoveMember { space, member });
+                                    this.menu = None;
+                                    this.toast(
+                                        ToastKind::Info,
+                                        format!("Removed {name}. Keys rotated."),
+                                        cx,
+                                    );
+                                })),
+                        )
+                    }),
+            )
     }
 
     // ── invite modal ─────────────────────────────────────────
@@ -1638,6 +1828,47 @@ impl Workspace {
                                         }
                                     })),
                             ),
+                    )
+                    .child(
+                        div()
+                            .pt(px(12.))
+                            .border_t_1()
+                            .border_color(t.border)
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .text_size(px(12.))
+                            .text_color(t.text3)
+                            .child(format!(
+                                "Expires in {} days · up to {} uses",
+                                budz_core::INVITE_TTL.as_secs() / 86_400,
+                                budz_core::INVITE_USES
+                            ))
+                            .child({
+                                let hover = t.text;
+                                div()
+                                    .id("renew-ticket")
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .text_color(t.text2)
+                                    .cursor_pointer()
+                                    .hover(move |s| s.text_color(hover))
+                                    .child(icon("refresh-cw", 12., t.text2))
+                                    .child("New ticket")
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(inv) = &mut this.invite {
+                                            inv.ticket = None;
+                                            inv.copied = false;
+                                            this.svc.send(Command::RenewTicket { space: inv.space });
+                                            this.toast(
+                                                ToastKind::Info,
+                                                "New ticket. The previous one no longer works.",
+                                                cx,
+                                            );
+                                        }
+                                    }))
+                            }),
                     ),
             )
     }
@@ -2222,6 +2453,9 @@ impl Render for Workspace {
             .child(div().flex_1().min_h(px(0.)).flex().child(app_row))
             .when_some(self.invite.as_ref(), |d, inv| {
                 d.child(self.render_invite(&t, inv, cx))
+            })
+            .when_some(self.menu.as_ref(), |d, m| {
+                d.child(self.render_menu(&t, m, window, cx))
             })
             .child(self.render_toasts(&t))
     }
