@@ -21,8 +21,9 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
     components::{
-        AvatarOpts, IconState, Status, Variant, avatar, button, icon, icon_button, initials, logo,
-        section_label, segment, segmented, short_id, spinner, toggle, transparent, volume_slider,
+        AvatarOpts, IconState, Status, Variant, avatar, button, draws_window_controls, icon,
+        icon_button, initials, logo, section_label, segment, segmented, short_id, spinner, toggle,
+        transparent, volume_slider, window_controls,
     },
     input::{Changed, Submit, TextInput},
     onboarding::{Onboarding, OnboardingEvent, Step, field},
@@ -882,7 +883,8 @@ impl Workspace {
 
     // ── titlebar ─────────────────────────────────────────────
 
-    fn render_titlebar(&self, t: &Theme, onboarding: bool) -> impl IntoElement {
+    fn render_titlebar(&self, t: &Theme, onboarding: bool, window: &Window) -> impl IntoElement {
+        let controls = draws_window_controls(window);
         let title = match (onboarding, self.active()) {
             (false, Some(s)) if !s.name.is_empty() => format!("GameBudz — {}", s.name),
             _ => "GameBudz".to_owned(),
@@ -896,7 +898,10 @@ impl Workspace {
             .gap(px(8.))
             // macOS draws traffic lights over our titlebar; elsewhere the OS draws its own bar.
             .pl(px(if cfg!(target_os = "macos") { 76. } else { 12. }))
-            .pr(px(12.))
+            .pr(px(if controls { 0. } else { 12. }))
+            .when(controls, |d| {
+                d.window_control_area(gpui::WindowControlArea::Drag)
+            })
             .bg(t.bg0)
             .border_b_1()
             .border_color(t.border)
@@ -941,6 +946,9 @@ impl Workspace {
                 )
             })
             .when(!onboarding, |d| d.child(self.render_badge(t)))
+            .when(controls, |d| {
+                d.child(div().w(px(8.))).child(window_controls(t))
+            })
     }
 
     /// Connection badge (SPEC §4.14): how we reach the friends online in this space.
@@ -1974,6 +1982,7 @@ impl Workspace {
             .id("menu-catcher")
             .absolute()
             .size_full()
+            .occlude()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.menu = None;
                 cx.notify();
@@ -2111,6 +2120,7 @@ impl Workspace {
             .id("scrim")
             .absolute()
             .size_full()
+            .occlude()
             .bg(t.scrim)
             .flex()
             .items_center()
@@ -2405,8 +2415,11 @@ impl Workspace {
 
         let (close_hover,) = (t.text,);
         div()
+            .id("settings-overlay")
             .absolute()
             .size_full()
+            // Don't let clicks fall through to the rooms and rail underneath.
+            .occlude()
             .flex()
             .bg(t.bg2)
             .child(nav)
@@ -2916,7 +2929,7 @@ impl Render for Workspace {
             .text_color(t.text)
             .font_family("Instrument Sans")
             .text_size(px(13.))
-            .child(self.render_titlebar(&t, onboarding))
+            .child(self.render_titlebar(&t, onboarding, window))
             .child(div().flex_1().min_h(px(0.)).flex().child(app_row))
             .when_some(self.invite.as_ref(), |d, inv| {
                 d.child(self.render_invite(&t, inv, cx))

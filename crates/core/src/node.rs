@@ -88,6 +88,8 @@ struct Inner {
     events: mpsc::Sender<CoreEvent>,
     spaces: Mutex<HashMap<SpaceId, Space>>,
     rt: Mutex<HashMap<SpaceId, SpaceRt>>,
+    /// Newest event timestamp seen per space (hybrid logical clock).
+    clock: Mutex<HashMap<SpaceId, u64>>,
     /// Our own status, announced in heartbeats.
     status: Mutex<Status>,
     /// Weak self-reference, for spawning tasks from `&self` methods.
@@ -189,6 +191,7 @@ impl Node {
             events: events_tx,
             spaces: Mutex::new(HashMap::new()),
             rt: Mutex::new(HashMap::new()),
+            clock: Mutex::new(HashMap::new()),
             status: Mutex::new(Status::Online),
             this: std::sync::OnceLock::new(),
             voice: Mutex::new(None),
@@ -651,6 +654,28 @@ impl Inner {
         }
     }
 
+    /// An event id that sorts after everything we've seen in this space, even if
+    /// our clock is behind the sender's (hybrid logical clock). Keeps replies
+    /// below the messages they answer when friends' clocks disagree.
+    fn next_id(&self, topic: TopicId) -> Ulid {
+        let mut clock = self.clock.lock().unwrap();
+        let last = clock.entry(topic).or_insert(0);
+        let ts = now_ms().max(*last + 1);
+        *last = ts;
+        Ulid::from_parts(ts, rand::random())
+    }
+
+    /// Advances the clock past an event we received. Timestamps far in the future
+    /// (a wrong clock or a hostile peer) are ignored so they can't drag us along.
+    fn observe(&self, topic: TopicId, id: Ulid) {
+        let ts = id.timestamp_ms();
+        if ts <= now_ms() + 5 * 60 * 1000 {
+            let mut clock = self.clock.lock().unwrap();
+            let last = clock.entry(topic).or_insert(0);
+            *last = (*last).max(ts);
+        }
+    }
+
     fn me(&self) -> EndpointId {
         self.endpoint.id()
     }
@@ -678,6 +703,9 @@ impl Inner {
             keys.insert(epoch, crypto::open_local(&self.local_key, &sealed)?);
         }
         let membership = self.fold_membership(topic)?;
+        if let Some(newest) = self.store.event_ids(topic)?.into_iter().max() {
+            self.observe(topic, newest);
+        }
         self.rt
             .lock()
             .unwrap()
@@ -941,6 +969,9 @@ impl Inner {
     /// Verifies, stores and announces a signed payload. New things are emitted once.
     async fn ingest(&self, topic: TopicId, bytes: &[u8]) -> anyhow::Result<()> {
         let (author, payload) = verify(bytes)?;
+        if let Payload::Event(ev) = &payload {
+            self.observe(topic, ev.id);
+        }
         // Nothing new is accepted from someone who has been removed, whatever
         // timestamp they put on it.
         let removed = self
@@ -1438,7 +1469,7 @@ impl Space {
             .inner
             .current_key(self.topic)
             .context("no space key yet; wait for a member to come online")?;
-        let id = Ulid::generate();
+        let id = self.inner.next_id(self.topic);
         let aad = crypto::aad(
             self.topic.as_bytes(),
             self.inner.me().as_bytes(),
@@ -1449,7 +1480,8 @@ impl Space {
     }
 
     async fn publish(&self, body: EventBody) -> anyhow::Result<Ulid> {
-        self.publish_with_id(Ulid::generate(), body).await
+        self.publish_with_id(self.inner.next_id(self.topic), body)
+            .await
     }
 
     /// Stores the event locally (emitting it to our own UI) and broadcasts it.
@@ -2246,6 +2278,24 @@ mod tests {
         )
         .await;
         std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ids_sort_after_seen_events_despite_clock_skew() {
+        let (alice, _a) = node("alice").await;
+        let topic = TopicId::from_bytes([7; 32]);
+        // Bob's clock is a minute ahead: our next message must still sort after his.
+        let bobs = Ulid::from_parts(now_ms() + 60_000, 0);
+        alice.inner.observe(topic, bobs);
+        assert!(alice.inner.next_id(topic) > bobs);
+        // A timestamp an hour ahead is ignored rather than followed.
+        let wild = Ulid::from_parts(now_ms() + 3_600_000, 0);
+        alice.inner.observe(topic, wild);
+        assert!(alice.inner.next_id(topic) < wild);
+        // Ids are strictly increasing even within one millisecond.
+        let a = alice.inner.next_id(topic);
+        let b = alice.inner.next_id(topic);
+        assert!(b > a);
     }
 
     #[tokio::test(flavor = "multi_thread")]

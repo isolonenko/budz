@@ -390,6 +390,65 @@ pub fn volume_slider(
     row
 }
 
+/// Minimize / maximize / close for platforms where we draw the title bar
+/// (Windows always, Linux with client-side decorations). Each button is also a
+/// native hit-test area, so Windows snap layouts and double-click work.
+pub fn window_controls(t: &Theme) -> Div {
+    let button =
+        |id: &'static str, icon_name: &'static str, area: gpui::WindowControlArea, danger: bool| {
+            let hover = if danger { t.danger } else { t.bg_hover };
+            let fg = t.text2;
+            div()
+                .id(id)
+                .w(px(46.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .window_control_area(area)
+                .hover(move |s| s.bg(hover))
+                .child(icon(icon_name, 14., fg))
+                .on_click(move |_, window, _| match area {
+                    gpui::WindowControlArea::Min => window.minimize_window(),
+                    gpui::WindowControlArea::Max => window.zoom_window(),
+                    gpui::WindowControlArea::Close => window.remove_window(),
+                    gpui::WindowControlArea::Drag => {}
+                })
+        };
+    div()
+        .h_full()
+        .flex()
+        .flex_none()
+        .child(button(
+            "win-min",
+            "minus",
+            gpui::WindowControlArea::Min,
+            false,
+        ))
+        .child(button(
+            "win-max",
+            "square",
+            gpui::WindowControlArea::Max,
+            false,
+        ))
+        .child(button(
+            "win-close",
+            "x",
+            gpui::WindowControlArea::Close,
+            true,
+        ))
+}
+
+/// Whether this window needs our own window controls.
+pub fn draws_window_controls(window: &gpui::Window) -> bool {
+    cfg!(target_os = "windows")
+        || (cfg!(target_os = "linux")
+            && matches!(
+                window.window_decorations(),
+                gpui::Decorations::Client { .. }
+            ))
+}
+
 pub fn transparent() -> Rgba {
     Rgba {
         r: 0.,

@@ -134,7 +134,10 @@ impl Render for Root {
             Screen::Welcome(ob, _) => base
                 .flex()
                 .flex_col()
-                .child(welcome_titlebar(&t))
+                .child(welcome_titlebar(
+                    &t,
+                    components::draws_window_controls(_window),
+                ))
                 .child(div().flex_1().child(ob.clone())),
             Screen::Failed(e) => base
                 .flex()
@@ -146,7 +149,7 @@ impl Render for Root {
     }
 }
 
-fn welcome_titlebar(t: &Theme) -> impl IntoElement {
+fn welcome_titlebar(t: &Theme, controls: bool) -> impl IntoElement {
     div()
         .h(px(32.))
         .flex_none()
@@ -154,12 +157,17 @@ fn welcome_titlebar(t: &Theme) -> impl IntoElement {
         .items_center()
         .gap(px(8.))
         .pl(px(if cfg!(target_os = "macos") { 76. } else { 12. }))
-        .pr(px(12.))
+        .pr(px(if controls { 0. } else { 12. }))
         .bg(t.bg0)
         .border_b_1()
         .border_color(t.border)
-        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-            window.start_window_move()
+        .when(cfg!(target_os = "macos"), |d| {
+            d.on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+                window.start_window_move()
+            })
+        })
+        .when(controls, |d| {
+            d.window_control_area(gpui::WindowControlArea::Drag)
         })
         .child(components::logo(18.))
         .child(
@@ -171,6 +179,7 @@ fn welcome_titlebar(t: &Theme) -> impl IntoElement {
                 .text_color(t.text3)
                 .child("GameBudz"),
         )
+        .when(controls, |d| d.child(components::window_controls(t)))
 }
 
 fn main() {
@@ -191,8 +200,16 @@ fn main() {
             // "Match system" is resolved once the window exists.
             cx.set_global(Theme::new(prefs.mode != theme::Mode::Light, prefs.accent));
             input::bind_keys(cx);
+            // Closing the last window quits (Windows/Linux have no app menu).
+            cx.on_window_closed(|cx, _| {
+                if cx.windows().is_empty() {
+                    cx.quit();
+                }
+            })
+            .detach();
             cx.bind_keys([
                 KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("ctrl-q", Quit, None),
                 KeyBinding::new("escape", Dismiss, Some("Workspace")),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
