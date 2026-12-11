@@ -238,17 +238,25 @@ impl Store {
         Ok(out)
     }
 
-    /// Whether `id` is the newest event of `kind` in the space.
-    pub fn is_newest(&self, topic: TopicId, kind: &str, id: Ulid) -> anyhow::Result<bool> {
-        let newest: Option<Vec<u8>> = self
-            .conn()
-            .query_row(
-                "SELECT id FROM events WHERE topic = ?1 AND kind = ?2 ORDER BY id DESC LIMIT 1",
-                params![topic.as_bytes(), kind],
-                |r| r.get(0),
-            )
-            .optional()?;
-        Ok(newest.as_deref() == Some(&id.to_bytes()[..]))
+    /// Ids and authors of events of `kind`, newest first.
+    pub fn events_of_kind_desc(
+        &self,
+        topic: TopicId,
+        kind: &str,
+    ) -> anyhow::Result<Vec<(Ulid, EndpointId)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT id, author FROM events WHERE topic = ?1 AND kind = ?2 ORDER BY id DESC",
+        )?;
+        let rows = stmt.query_map(params![topic.as_bytes(), kind], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (id, author) = row?;
+            out.push((ulid_from(&id)?, key_from(&author)?));
+        }
+        Ok(out)
     }
 
     /// Signed bytes of events of the given kinds, in id order.

@@ -1243,14 +1243,19 @@ impl Inner {
                 CoreEvent::SpaceRenamed { space: topic, name }
             }
             Content::Relays { urls } => {
-                // Admins only, and only the newest list counts (sync can replay old ones).
-                let admin = self
-                    .rt
-                    .lock()
-                    .unwrap()
-                    .get(&topic)
-                    .is_some_and(|rt| rt.membership.is_admin(&author));
-                if !admin || !self.store.is_newest(topic, "relays", id)? {
+                // Admins only, and only the newest admin list counts (sync can
+                // replay old ones). Non-admin lists are ignored when picking the
+                // newest, so a member can't block updates with a future-dated one.
+                let newest_admin_list = {
+                    let lists = self.store.events_of_kind_desc(topic, "relays")?;
+                    let rt = self.rt.lock().unwrap();
+                    let membership = rt.get(&topic).map(|rt| &rt.membership);
+                    lists
+                        .into_iter()
+                        .find(|(_, a)| membership.is_some_and(|m| m.is_admin(a)))
+                        .map(|(id, _)| id)
+                };
+                if newest_admin_list != Some(id) {
                     return Ok(());
                 }
                 let relays = parse_shared_relays(&urls);
@@ -2895,6 +2900,23 @@ mod tests {
             })
             .await
             .unwrap();
+        // Even one dated far in the future must not block the owner's later list.
+        let future = Ulid::from_parts(now_ms() + 365 * 24 * 3600 * 1000, 0);
+        let aad = crypto::aad(
+            topic.as_bytes(),
+            bob.id().as_bytes(),
+            Some(&future.to_bytes()),
+        );
+        let (epoch, key) = bob.inner.current_key(topic).unwrap();
+        let content = Content::Relays {
+            urls: vec![rogue.to_string()],
+        };
+        let sealed = crypto::seal(&key, epoch, &aad, &content.encode());
+        bob_space
+            .publish_with_id(future, EventBody::Content(sealed))
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
 
         // The owner can; members switch right away and remember it for the space.
         let new: RelayUrl = "https://relay-new.invalid".parse().unwrap();
