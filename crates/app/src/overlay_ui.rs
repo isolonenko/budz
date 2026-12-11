@@ -53,7 +53,7 @@ impl Render for VoiceOverlay {
                     .bg(gpui::rgba(0x000000b0))
                     .text_size(px(11.))
                     .text_color(gpui::rgba(0xffffffb0))
-                    .child(icon("volume-2", 11., gpui::rgba(0xffffffb0).into()))
+                    .child(icon("volume-2", 11., gpui::rgba(0xffffffb0)))
                     .child(self.room.clone()),
             );
         for r in &self.rows {
@@ -197,9 +197,7 @@ impl Workspace {
                     .await;
                 let Ok(Some((handle, rows, room, scale))) = this.update(cx, |this, _| {
                     let handle = this.overlay_window?;
-                    if this.voice.is_none() {
-                        return None;
-                    }
+                    this.voice.as_ref()?;
                     let (rows, room) = this.overlay_rows();
                     Some((handle, rows, room, this.ui_scale))
                 }) else {
