@@ -80,7 +80,7 @@ Developed on macOS. Every dependency supports Windows and Linux (X11/Wayland), b
 - [x] **M2** — presence (online/idle/offline heartbeats), typing, join/leave sounds, direct-vs-relay badge with RTT
 - [x] **M3** — voice rooms with AEC/NS/AGC, voice activity or push-to-talk, mute/deafen, voice screen and Audio settings (mesh-ready)
 - [x] **M4** — per-member volume (0–200%) and mute-for-me, from the right-click menu and tile hover, remembered per member; mesh voice
-- [ ] **M5** — ~~hosted relay (relay.budz.win, TLS, default)~~ ✓, ~~attachments~~ ✓, `install.sh` for self-hosting, relay rotation, always-on member
+- [x] **M5** — hosted relay (relay.budz.win, TLS, default), encrypted attachments, `install.sh` (relay or always-on member), relay rotation (admins share a relay list to the space), always-on member (`budz-member`)
 - [ ] **M6** — SFU mode, Telegram notification bot
 - [ ] **M7** — everyday features: rename yourself / avatar colour or picture, edit and delete messages, replies, reactions and emoji picker, OS notifications and @mention alerts, per-room mute, configurable and background push-to-talk, screen sharing, DMs, search
 

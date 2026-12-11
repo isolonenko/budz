@@ -88,8 +88,9 @@ jobs:
             libwayland-dev libvulkan-dev libx11-xcb-dev libxcb1-dev libfontconfig-dev \
             libfreetype-dev libdbus-1-dev pkg-config librsvg2-bin libfuse2
       - run: |
-          cargo build --release -p budz-app
+          cargo build --release -p budz-app -p budz-member
           packaging/linux/make-packages.sh target/release/budz "$(grep -m1 '^version' crates/app/Cargo.toml | cut -d'"' -f2)" dist
+          tar -czf dist/GameBudz-member-linux-x86_64.tar.gz -C target/release budz-member
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with: { name: linux, path: dist/* }
 

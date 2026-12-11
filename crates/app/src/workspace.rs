@@ -715,6 +715,15 @@ impl Workspace {
         }
     }
 
+    fn share_relays(&mut self, space: SpaceId, cx: &mut Context<Self>) {
+        let relays = self.profile.relays();
+        if relays.is_empty() {
+            self.toast(ToastKind::Err, "Add a relay first", cx);
+            return;
+        }
+        self.svc.send(Command::ShareRelays { space, relays });
+    }
+
     fn remove_relay(&mut self, url: &RelayUrl, cx: &mut Context<Self>) {
         let relays: Vec<_> = self
             .profile
@@ -826,7 +835,7 @@ impl Workspace {
                 }
             }
             ServiceEvent::Core(ev) => {
-                self.on_core(ev);
+                self.on_core(ev, cx);
                 if let Some(e) = self.voice_error.take() {
                     self.toast(ToastKind::Err, format!("Voice: {e}"), cx);
                 }
@@ -852,7 +861,7 @@ impl Workspace {
         cx.notify();
     }
 
-    fn on_core(&mut self, ev: CoreEvent) {
+    fn on_core(&mut self, ev: CoreEvent, cx: &mut Context<Self>) {
         match ev {
             CoreEvent::Message { space, message } => {
                 let viewing = self.active_space == Some(space)
@@ -884,6 +893,19 @@ impl Workspace {
             CoreEvent::SpaceRenamed { space, name } => {
                 if let Some(s) = self.space_mut(space) {
                     s.name = name;
+                }
+            }
+            CoreEvent::SpaceRelays { space, relays } => {
+                if let Some(name) = self.space_mut(space).map(|s| s.name.clone()) {
+                    let hosts: Vec<String> = relays
+                        .iter()
+                        .filter_map(|r| r.host_str().map(str::to_owned))
+                        .collect();
+                    self.toast(
+                        ToastKind::Info,
+                        format!("{name} now uses {}", hosts.join(", ")),
+                        cx,
+                    );
                 }
             }
             // Gossip neighbors aren't presence: friends can be reachable through others.
@@ -1013,9 +1035,6 @@ impl Workspace {
             // macOS draws traffic lights over our titlebar; elsewhere the OS draws its own bar.
             .pl(px(if cfg!(target_os = "macos") { 76. } else { 12. }))
             .pr(px(if controls { 0. } else { 12. }))
-            .when(controls, |d| {
-                d.window_control_area(gpui::WindowControlArea::Drag)
-            })
             .bg(t.bg0)
             .border_b_1()
             .border_color(t.border)
@@ -1032,10 +1051,17 @@ impl Workspace {
             .child(
                 div()
                     .flex_1()
+                    .h_full()
                     .flex()
+                    .items_center()
                     .justify_center()
                     .text_size(px(12.))
                     .text_color(t.text3)
+                    // Only the title area is a drag region. gpui reports the first matching
+                    // control area, so a drag area around the buttons would swallow their clicks.
+                    .when(controls, |d| {
+                        d.window_control_area(gpui::WindowControlArea::Drag)
+                    })
                     .child(title),
             )
             .when_some(self.update.as_ref().filter(|_| !onboarding), |d, m| {
@@ -2727,6 +2753,65 @@ impl Workspace {
                     .text_color(t.text3)
                     .child("Changes apply right away to all spaces on this device. Relays from invite tickets are added automatically."),
             )
+            .children(self.render_share_relays(t, cx))
+    }
+
+    /// For spaces we administer: push this device's relay list to every member,
+    /// e.g. to move a space off a blocked relay without sending new invites.
+    fn render_share_relays(&self, t: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let admin_spaces: Vec<(SpaceId, String)> = self
+            .spaces
+            .iter()
+            .filter(|s| s.my_role >= Some(Role::Admin))
+            .map(|s| (s.id, s.name.clone()))
+            .collect();
+        if admin_spaces.is_empty() {
+            return None;
+        }
+        let mut card = div()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.bg1)
+            .flex()
+            .flex_col();
+        for (i, (id, name)) in admin_spaces.into_iter().enumerate() {
+            card = card.child(
+                div()
+                    .h(px(48.))
+                    .pl(px(14.))
+                    .pr(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .when(i > 0, |d| d.border_t_1().border_color(t.border))
+                    .child(div().flex_1().overflow_hidden().text_ellipsis().child(name))
+                    .child(
+                        button(
+                            t,
+                            ("share-relays", i),
+                            "Share",
+                            Some("share-2"),
+                            Variant::Secondary,
+                            false,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.share_relays(id, cx))),
+                    ),
+            );
+        }
+        Some(
+            div()
+                .mt(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child("Share with a space"))
+                .child(div().text_color(t.text2).line_height(px(19.)).child(
+                    "If a relay gets blocked, set up a new one, add it above, and share. Every member switches to this list right away, with no new invites needed.",
+                ))
+                .child(card)
+                .into_any_element(),
+        )
     }
 
     fn render_appearance(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {

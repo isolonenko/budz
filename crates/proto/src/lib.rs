@@ -108,6 +108,11 @@ pub enum Content {
         caption: String,
         file: FileRef,
     },
+    /// The relays this space should use (admins only; newest wins). Lets a space
+    /// move to a new relay when one gets blocked, without new invites.
+    Relays {
+        urls: Vec<String>,
+    },
 }
 
 /// Points at an encrypted blob: fetch it by `hash` (blake3 of the ciphertext),

@@ -45,6 +45,11 @@ pub enum Command {
         space: SpaceId,
         member: crate::EndpointId,
     },
+    /// Admins: make every member use these relays for the space.
+    ShareRelays {
+        space: SpaceId,
+        relays: Vec<iroh::RelayUrl>,
+    },
     Typing {
         space: SpaceId,
         room: String,
@@ -269,6 +274,9 @@ async fn handle(
         }
         Command::RemoveMember { space: id, member } => {
             space(node, id)?.remove_member(member).await?;
+        }
+        Command::ShareRelays { space: id, relays } => {
+            space(node, id)?.share_relays(&relays).await?;
         }
         Command::Typing { space: id, room } => {
             space(node, id)?.typing(&room).await?;

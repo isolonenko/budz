@@ -17,6 +17,34 @@ Data lives in `~/Library/Application Support/dev.budz.budz` by default.
 
 Shaders compile at runtime (`runtime_shaders`), so the Xcode Metal Toolchain isn't required.
 
+## Run your own relay
+
+On a Linux VPS (x86_64 or arm64, systemd) with a DNS name pointing at it and
+ports 80/tcp, 443/tcp, 7842/udp open:
+
+```sh
+curl -fsSL https://budz.win/install.sh | sudo bash -s -- relay.example.com you@example.com
+```
+
+It installs the pinned, checksum-verified upstream `iroh-relay`, gets a Let's
+Encrypt certificate and runs it under systemd. Then in GameBudz: Settings →
+Relays → add `https://relay.example.com`, and **Share with a space** to move a
+space you admin onto it. Every member switches right away, so a blocked relay
+is replaced without new invites.
+
+## Always-on member
+
+A friend that never logs off: it keeps the encrypted history and attachments,
+so catch-up and invites work while everyone else is offline. Create an invite
+in the app, then on a server you trust (x86_64):
+
+```sh
+curl -fsSL https://budz.win/install.sh | sudo bash -s -- --member gbz1… "Budz"
+```
+
+It's a full member and can read the space, so treat the server like one of
+your devices. Locally: `cargo run -p budz-member -- --dir /tmp/keeper join <ticket>`.
+
 ## Terminal client
 
 ```sh

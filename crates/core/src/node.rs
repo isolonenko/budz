@@ -94,6 +94,10 @@ struct Inner {
     rt: Mutex<HashMap<SpaceId, SpaceRt>>,
     /// Encrypted attachment blobs (`blobs/`) and decrypted copies for display (`files/`).
     files_dir: PathBuf,
+    /// Always-on members keep a copy of every attachment (see [`Node::keep_files`]).
+    keep_files: std::sync::atomic::AtomicBool,
+    /// Wakes the keep-files loop when a new attachment arrives.
+    new_files: tokio::sync::Notify,
     /// Newest event timestamp seen per space (hybrid logical clock).
     clock: Mutex<HashMap<SpaceId, u64>>,
     /// Our own status, announced in heartbeats.
@@ -203,6 +207,8 @@ impl Node {
             }),
             status: Mutex::new(Status::Online),
             this: std::sync::OnceLock::new(),
+            keep_files: std::sync::atomic::AtomicBool::new(false),
+            new_files: tokio::sync::Notify::new(),
             voice: Mutex::new(None),
             voice_states: Mutex::new(HashMap::new()),
             voice_mode: Mutex::new(budz_voice::EngineConfig::default().mode),
@@ -575,6 +581,35 @@ impl Node {
         if let Some(s) = self.inner.voice.lock().unwrap().as_ref() {
             s.engine.set_peer_mix(*peer.as_bytes(), gain, muted);
         }
+    }
+
+    /// Keep an encrypted copy of every attachment in every space, fetching new
+    /// ones as they arrive and retrying missing ones every few minutes. Meant for
+    /// an always-on member, so files stay available while everyone else is offline.
+    /// Blobs stay encrypted on disk; nothing is decrypted.
+    pub fn keep_files(&self) {
+        use std::sync::atomic::Ordering;
+        if self.inner.keep_files.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let weak = Arc::downgrade(&self.inner);
+        tokio::spawn(async move {
+            loop {
+                let Some(inner) = weak.upgrade() else { return };
+                if let Err(e) = inner.fetch_missing_files().await {
+                    tracing::warn!("keep files: {e:#}");
+                }
+                let wait = tokio::time::sleep(Duration::from_secs(300));
+                tokio::select! {
+                    _ = inner.new_files.notified() => {
+                        // Let the author finish storing it before we ask.
+                        drop(inner);
+                        tokio::time::sleep(Duration::from_secs(1)).await;
+                    }
+                    _ = wait => {}
+                }
+            }
+        });
     }
 
     /// Starts using a relay right away (also included in new tickets).
@@ -1174,6 +1209,7 @@ impl Inner {
                 caption,
                 file,
             } => {
+                self.new_files.notify_one();
                 let member = self.store.member(topic, author)?;
                 CoreEvent::Message {
                     space: topic,
@@ -1205,6 +1241,30 @@ impl Inner {
                     .map(|s| s.name)
                     .unwrap_or_default();
                 CoreEvent::SpaceRenamed { space: topic, name }
+            }
+            Content::Relays { urls } => {
+                // Admins only, and only the newest list counts (sync can replay old ones).
+                let admin = self
+                    .rt
+                    .lock()
+                    .unwrap()
+                    .get(&topic)
+                    .is_some_and(|rt| rt.membership.is_admin(&author));
+                if !admin || !self.store.is_newest(topic, "relays", id)? {
+                    return Ok(());
+                }
+                let relays = parse_shared_relays(&urls);
+                if relays.is_empty() {
+                    return Ok(());
+                }
+                for url in &relays {
+                    self.add_relay(url).await;
+                }
+                self.store.add_space(topic, &relays)?;
+                CoreEvent::SpaceRelays {
+                    space: topic,
+                    relays,
+                }
             }
         };
         self.emit(event).await;
@@ -1542,6 +1602,28 @@ impl Space {
         Ok(room)
     }
 
+    /// Tells every member to use these relays for this space (admins only).
+    /// Use it to move the space off a blocked relay: members add the new ones
+    /// right away and new invites carry them.
+    pub async fn share_relays(&self, relays: &[RelayUrl]) -> anyhow::Result<()> {
+        ensure!(
+            self.inner
+                .rt
+                .lock()
+                .unwrap()
+                .get(&self.topic)
+                .is_some_and(|rt| rt.membership.is_admin(&self.inner.me())),
+            "only admins can change the space's relays"
+        );
+        let urls: Vec<String> = relays.iter().map(|r| r.to_string()).collect();
+        ensure!(
+            !parse_shared_relays(&urls).is_empty(),
+            "add at least one https relay first"
+        );
+        self.publish_content(Content::Relays { urls }).await?;
+        Ok(())
+    }
+
     pub async fn rename(&self, name: &str) -> anyhow::Result<()> {
         self.publish_content(Content::SpaceName {
             name: name.to_owned(),
@@ -1864,6 +1946,25 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// Most relays a shared list may carry.
+const MAX_SHARED_RELAYS: usize = 8;
+
+/// Valid https relay URLs from a shared list (plain http only in debug builds,
+/// for local testing), deduplicated and capped.
+fn parse_shared_relays(urls: &[String]) -> Vec<RelayUrl> {
+    let mut out: Vec<RelayUrl> = Vec::new();
+    for u in urls {
+        let Ok(url) = u.parse::<RelayUrl>() else {
+            continue;
+        };
+        let ok = url.scheme() == "https" || (cfg!(debug_assertions) && url.scheme() == "http");
+        if ok && !out.contains(&url) && out.len() < MAX_SHARED_RELAYS {
+            out.push(url);
+        }
+    }
+    out
+}
+
 /// The real type of `bytes`, by content. Text only when it's valid UTF-8 without
 /// control characters. Anything unrecognised is `Other` and never opened directly.
 pub fn sniff(bytes: &[u8]) -> (FileKind, &'static str) {
@@ -1980,26 +2081,66 @@ impl Inner {
         self.cache_file(file, &plain).await
     }
 
-    /// Asks the author first, then other recently seen members.
+    async fn fetch_missing_files(&self) -> anyhow::Result<()> {
+        let spaces: Vec<TopicId> = self.store.spaces()?.into_iter().map(|s| s.id).collect();
+        for topic in spaces {
+            for (file, author) in self.store.attachments(topic)? {
+                if author == self.me() || self.blob_path(&file.hash).exists() {
+                    continue;
+                }
+                match self.fetch_blob(topic, &file.hash, author).await {
+                    Ok(blob) => self.save_blob(&file.hash, &blob).await?,
+                    Err(e) => tracing::debug!("keep files: {} not yet: {e:#}", file.name),
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Asks the author first, then other recently seen members. Each next
+    /// peer is asked after a short head start for the previous ones, so an
+    /// offline author doesn't stall the download until its connect times out.
     async fn fetch_blob(
         &self,
         space: SpaceId,
         hash: &[u8; 32],
         author: EndpointId,
     ) -> anyhow::Result<Vec<u8>> {
+        const HEAD_START: Duration = Duration::from_millis(1500);
+        const PER_PEER: Duration = Duration::from_secs(60);
         let mut peers = vec![author];
         for p in self.store.recent_peers(space, 8)? {
             if !peers.contains(&p) && p != self.me() {
                 peers.push(p);
             }
         }
+        let this = self
+            .this
+            .get()
+            .and_then(std::sync::Weak::upgrade)
+            .context("node is shutting down")?;
+        let mut tasks = tokio::task::JoinSet::new();
+        for (i, peer) in peers.into_iter().enumerate() {
+            let (this, hash) = (this.clone(), *hash);
+            tasks.spawn(async move {
+                tokio::time::sleep(HEAD_START * i as u32).await;
+                let got =
+                    tokio::time::timeout(PER_PEER, this.request_blob(peer, space, &hash)).await;
+                (peer, got)
+            });
+        }
         let mut last = anyhow!("nobody who has this file is online");
-        for peer in peers {
-            match self.request_blob(peer, space, hash).await {
-                Ok(Some(blob)) if blake3::hash(&blob).as_bytes() == hash => return Ok(blob),
-                Ok(Some(_)) => last = anyhow!("{} sent a corrupted file", peer.fmt_short()),
-                Ok(None) => {}
-                Err(e) => last = e,
+        while let Some(done) = tasks.join_next().await {
+            let Ok((peer, got)) = done else { continue };
+            match got {
+                Ok(Ok(Some(blob))) if blake3::hash(&blob).as_bytes() == hash => {
+                    tasks.abort_all();
+                    return Ok(blob);
+                }
+                Ok(Ok(Some(_))) => last = anyhow!("{} sent a corrupted file", peer.fmt_short()),
+                Ok(Ok(None)) => {}
+                Ok(Err(e)) => last = e,
+                Err(_) => last = anyhow!("{} took too long", peer.fmt_short()),
             }
         }
         Err(last)
@@ -2673,6 +2814,114 @@ mod tests {
         assert_eq!(kind, FileKind::Other);
         assert!(local.to_string_lossy().ends_with(".png.download"));
         std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn always_on_member_keeps_files_when_the_sender_is_gone() {
+        let (alice, _a) = node("alice").await;
+        let (bob, mut bob_rx) = node("bob").await;
+        let (keeper, mut keeper_rx) = node("keeper").await;
+        let space = alice.create_space("s").await.unwrap();
+        let topic = space.id();
+        keeper
+            .join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        wait_for(&mut keeper_rx, |e| matches!(e, CoreEvent::PeerUp { .. })).await;
+        bob.join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        wait_for(&mut bob_rx, |e| matches!(e, CoreEvent::PeerUp { .. })).await;
+        keeper.keep_files();
+
+        let path = std::env::temp_dir().join(format!("budz-keep-{}.txt", rand::random::<u64>()));
+        std::fs::write(&path, b"patch notes").unwrap();
+        space
+            .send_file(&general(&alice, topic), &path, "")
+            .await
+            .unwrap();
+        let ev = wait_for(
+            &mut bob_rx,
+            |e| matches!(e, CoreEvent::Message { message, .. } if message.file.is_some()),
+        )
+        .await;
+        let CoreEvent::Message { message, .. } = ev else {
+            unreachable!()
+        };
+        let file = message.file.unwrap();
+
+        // The keeper fetches it on its own, still encrypted.
+        let kept = keeper.inner.blob_path(&file.hash);
+        for _ in 0..100 {
+            if kept.exists() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(kept.exists(), "keeper didn't fetch the file");
+        assert_ne!(std::fs::read(&kept).unwrap(), b"patch notes");
+
+        // Alice leaves; bob still gets the file, from the keeper.
+        alice.shutdown().await.unwrap();
+        let (local, kind) = bob.open_file(topic, &file, message.author).await.unwrap();
+        assert_eq!(std::fs::read(local).unwrap(), b"patch notes");
+        assert_eq!(kind, FileKind::Text);
+        std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn admins_can_move_a_space_to_new_relays() {
+        let (alice, mut alice_rx) = node("alice").await;
+        let (bob, mut bob_rx) = node("bob").await;
+        let space = alice.create_space("s").await.unwrap();
+        let topic = space.id();
+        bob.join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        wait_for(&mut bob_rx, |e| matches!(e, CoreEvent::PeerUp { .. })).await;
+        let bob_space = bob.space(topic).unwrap();
+
+        // A plain member can't, locally or by forging the content.
+        let rogue: RelayUrl = "https://rogue.invalid".parse().unwrap();
+        assert!(
+            bob_space
+                .share_relays(std::slice::from_ref(&rogue))
+                .await
+                .is_err()
+        );
+        bob_space
+            .publish_content(Content::Relays {
+                urls: vec![rogue.to_string()],
+            })
+            .await
+            .unwrap();
+
+        // The owner can; members switch right away and remember it for the space.
+        let new: RelayUrl = "https://relay-new.invalid".parse().unwrap();
+        space
+            .share_relays(std::slice::from_ref(&new))
+            .await
+            .unwrap();
+        let ev = wait_for(&mut bob_rx, |e| matches!(e, CoreEvent::SpaceRelays { .. })).await;
+        let CoreEvent::SpaceRelays { relays, .. } = ev else {
+            unreachable!()
+        };
+        assert_eq!(relays, vec![new.clone()]);
+        assert!(bob.inner.relays.lock().unwrap().contains(&new));
+        let stored = bob.inner.store.spaces().unwrap();
+        assert_eq!(
+            stored.iter().find(|s| s.id == topic).unwrap().relays,
+            vec![new]
+        );
+
+        // Alice never applied bob's forged list.
+        assert!(!alice.inner.relays.lock().unwrap().contains(&rogue));
+        while let Ok(e) = alice_rx.try_recv() {
+            assert!(
+                !matches!(&e, CoreEvent::SpaceRelays { relays, .. } if relays.contains(&rogue)),
+                "member's relay list was applied"
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]

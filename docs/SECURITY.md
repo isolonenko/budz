@@ -79,3 +79,10 @@ Post-quantum notes:
 - Two members accepting joins on the same invite at the same moment can briefly exceed `uses`; the fold settles it deterministically and the later join loses.
 
 Crates: `x-wing`, `chacha20poly1305`, `hkdf` + `sha2`, `blake3`, `keyring`, iroh/rustls for TLS. Standard primitives only, composed.
+
+## Relay rotation and the always-on member
+
+- **Shared relay lists** travel as sealed content, so only members see which relays a space uses. Only admins' lists are applied, only the newest one counts, and only https URLs (at most 8) are accepted. A malicious admin could point a space at their own relay; relays only ever see encrypted traffic, so the worst they can do is drop it.
+- **`budz-member`** is an ordinary member with its own identity key, stored as a 0600 file because servers have no keychain. It can read everything members can, so its server is as sensitive as a member's device. It stores attachment blobs still encrypted and never decrypts them. Remove it like any member.
+- **`install.sh`** verifies the relay binary against SHA-256 hashes pinned in the script. The member binary comes from this project's GitHub releases over HTTPS and is not separately signed yet.
+

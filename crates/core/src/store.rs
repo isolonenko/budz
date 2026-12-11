@@ -3,7 +3,7 @@
 use std::{path::Path, sync::Mutex};
 
 use anyhow::Context;
-use budz_proto::{Content, RoomKind};
+use budz_proto::{Content, FileRef, RoomKind};
 use iroh::{EndpointId, PublicKey, RelayUrl};
 use iroh_gossip::TopicId;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -182,6 +182,7 @@ impl Store {
                 ("create_room", Some(room.as_str()), Some(name.as_str()))
             }
             Content::SpaceName { name } => ("space_name", None, Some(name.as_str())),
+            Content::Relays { .. } => ("relays", None, None),
         };
         tx.execute(
             "UPDATE events SET kind = ?3, room = ?4, text = ?5, extra = ?6 WHERE topic = ?1 AND id = ?2",
@@ -212,10 +213,42 @@ impl Store {
                     )?;
                 }
             }
-            Content::Chat { .. } | Content::Attachment { .. } => {}
+            Content::Chat { .. } | Content::Attachment { .. } | Content::Relays { .. } => {}
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Every attachment in the space, with its author.
+    pub fn attachments(&self, topic: TopicId) -> anyhow::Result<Vec<(FileRef, EndpointId)>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT author, extra FROM events WHERE topic = ?1 AND extra IS NOT NULL ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![topic.as_bytes()], |r| {
+            Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (author, extra) = row?;
+            if let Ok(file) = <FileRef as budz_proto::Wire>::decode(&extra) {
+                out.push((file, key_from(&author)?));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Whether `id` is the newest event of `kind` in the space.
+    pub fn is_newest(&self, topic: TopicId, kind: &str, id: Ulid) -> anyhow::Result<bool> {
+        let newest: Option<Vec<u8>> = self
+            .conn()
+            .query_row(
+                "SELECT id FROM events WHERE topic = ?1 AND kind = ?2 ORDER BY id DESC LIMIT 1",
+                params![topic.as_bytes(), kind],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(newest.as_deref() == Some(&id.to_bytes()[..]))
     }
 
     /// Signed bytes of events of the given kinds, in id order.

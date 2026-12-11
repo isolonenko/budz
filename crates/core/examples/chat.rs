@@ -193,6 +193,7 @@ fn print_core(
             select_general(svc, current, space, std::slice::from_ref(&room));
         }
         CoreEvent::SpaceRenamed { name, .. } => println!("> space is now '{name}'"),
+        CoreEvent::SpaceRelays { relays, .. } => println!("> space relays: {relays:?}"),
         CoreEvent::MembersChanged { members, .. } => {
             println!(
                 "> members: {}",

@@ -102,6 +102,11 @@ pub enum CoreEvent {
         space: SpaceId,
         name: String,
     },
+    /// An admin shared a new relay list for the space; it's in use already.
+    SpaceRelays {
+        space: SpaceId,
+        relays: Vec<RelayUrl>,
+    },
     /// A member's presence changed (heartbeats; offline after a timeout or on quit).
     Presence {
         space: SpaceId,
