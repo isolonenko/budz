@@ -35,5 +35,8 @@ STAGE="$WORK/dmg"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname GameBudz -srcfolder "$STAGE" -ov -format UDZO "$OUT"
+# Size the image explicitly: hdiutil's estimate can come out too small on
+# newer macOS ("No space left on device"). App size + 25% + 20 MB headroom.
+SIZE_MB=$(( $(du -sm "$STAGE" | cut -f1) * 125 / 100 + 20 ))
+hdiutil create -volname GameBudz -srcfolder "$STAGE" -fs HFS+ -size "${SIZE_MB}m" -ov -format UDZO "$OUT"
 echo "built $OUT"
