@@ -19,8 +19,8 @@ pub use budz_voice::{InputMode, default_devices};
 pub use identity::{Identity, Profile};
 pub use iroh::{EndpointId, RelayUrl};
 pub use model::{
-    ChatMessage, CoreEvent, FileRef, Link, Member, Role, Room, RoomKind, SpaceId, SpaceInfo,
-    Status, VoiceState,
+    ChatMessage, CoreEvent, FileKind, FileRef, Link, Member, Role, Room, RoomKind, SpaceId,
+    SpaceInfo, Status, VoiceState,
 };
 pub use node::{INVITE_TTL, INVITE_USES, Node, NodeConfig, Space, pq_only_provider};
 pub use ticket::SpaceTicket;

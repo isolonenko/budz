@@ -31,7 +31,7 @@ use crate::{
     Identity, SpaceTicket,
     crypto::{self, MemberKem, SpaceKey},
     membership::Membership,
-    model::{ChatMessage, CoreEvent, Link, Member, Room, SpaceId, SpaceInfo},
+    model::{ChatMessage, CoreEvent, FileKind, Link, Member, Room, SpaceId, SpaceInfo},
     store::Store,
 };
 
@@ -445,7 +445,7 @@ impl Node {
         space: SpaceId,
         file: &FileRef,
         author: EndpointId,
-    ) -> anyhow::Result<PathBuf> {
+    ) -> anyhow::Result<(PathBuf, FileKind)> {
         self.inner.open_file(space, file, author).await
     }
 
@@ -1864,6 +1864,51 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
+/// The real type of `bytes`, by content. Text only when it's valid UTF-8 without
+/// control characters. Anything unrecognised is `Other` and never opened directly.
+pub fn sniff(bytes: &[u8]) -> (FileKind, &'static str) {
+    match bytes {
+        [0x89, b'P', b'N', b'G', ..] => (FileKind::Image, "png"),
+        [0xFF, 0xD8, 0xFF, ..] => (FileKind::Image, "jpg"),
+        [b'G', b'I', b'F', b'8', ..] => (FileKind::Image, "gif"),
+        [
+            b'R',
+            b'I',
+            b'F',
+            b'F',
+            _,
+            _,
+            _,
+            _,
+            b'W',
+            b'E',
+            b'B',
+            b'P',
+            ..,
+        ] => (FileKind::Image, "webp"),
+        [b'%', b'P', b'D', b'F', ..] => (FileKind::Pdf, "pdf"),
+        _ if std::str::from_utf8(bytes).is_ok_and(|t| {
+            !t.chars()
+                .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+        }) =>
+        {
+            (FileKind::Text, "txt")
+        }
+        _ => (FileKind::Other, "download"),
+    }
+}
+
+/// Name for the decrypted copy: the extension comes from the sniffed type, so
+/// `photo.png.app` becomes `photo.png.app.download`, never something runnable.
+fn display_name(name: &str, ext: &str) -> String {
+    let name = safe_name(name);
+    if name.to_ascii_lowercase().ends_with(&format!(".{ext}")) {
+        name
+    } else {
+        format!("{name}.{ext}")
+    }
+}
+
 /// A file name safe to write: no path separators or leading dots.
 fn safe_name(name: &str) -> String {
     let cleaned: String = name
@@ -1891,11 +1936,10 @@ impl Inner {
             .join(crate::update::to_hex(hash))
     }
 
-    fn cache_path(&self, file: &FileRef) -> PathBuf {
+    fn cache_dir(&self, file: &FileRef) -> PathBuf {
         self.files_dir
             .join("files")
             .join(&crate::update::to_hex(&file.hash)[..16])
-            .join(safe_name(&file.name))
     }
 
     async fn save_blob(&self, hash: &[u8; 32], blob: &[u8]) -> anyhow::Result<()> {
@@ -1905,11 +1949,17 @@ impl Inner {
         Ok(())
     }
 
-    async fn cache_file(&self, file: &FileRef, plain: &[u8]) -> anyhow::Result<PathBuf> {
-        let path = self.cache_path(file);
-        tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+    async fn cache_file(
+        &self,
+        file: &FileRef,
+        plain: &[u8],
+    ) -> anyhow::Result<(PathBuf, FileKind)> {
+        let (kind, ext) = sniff(plain);
+        let dir = self.cache_dir(file);
+        tokio::fs::create_dir_all(&dir).await?;
+        let path = dir.join(display_name(&file.name, ext));
         tokio::fs::write(&path, plain).await?;
-        Ok(path)
+        Ok((path, kind))
     }
 
     async fn open_file(
@@ -1917,11 +1967,7 @@ impl Inner {
         space: SpaceId,
         file: &FileRef,
         author: EndpointId,
-    ) -> anyhow::Result<PathBuf> {
-        let cached = self.cache_path(file);
-        if cached.exists() {
-            return Ok(cached);
-        }
+    ) -> anyhow::Result<(PathBuf, FileKind)> {
         let blob = match tokio::fs::read(self.blob_path(&file.hash)).await {
             Ok(b) => b,
             Err(_) => {
@@ -2258,6 +2304,26 @@ impl ProtocolHandler for VoiceHandler {
             .run_voice_conn(space, hello.room, remote, connection)
             .await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod sniff_tests {
+    use super::*;
+
+    #[test]
+    fn type_comes_from_bytes_not_names() {
+        assert_eq!(sniff(b"\x89PNG\r\n\x1a\n...").0, FileKind::Image);
+        assert_eq!(sniff(b"%PDF-1.7").0, FileKind::Pdf);
+        assert_eq!(sniff(b"just some notes\n").0, FileKind::Text);
+        assert_eq!(sniff(b"MZ\x90\x00\x03").0, FileKind::Other); // Windows .exe
+        assert_eq!(sniff(b"\xcf\xfa\xed\xfe").0, FileKind::Other); // Mach-O binary
+        assert_eq!(
+            display_name("photo.png.app", "download"),
+            "photo.png.app.download"
+        );
+        assert_eq!(display_name("run.bat", "txt"), "run.bat.txt");
+        assert_eq!(display_name("cat.PNG", "png"), "cat.PNG");
     }
 }
 
@@ -2601,8 +2667,11 @@ mod tests {
         let blob = std::fs::read(alice.inner.blob_path(&file.hash)).unwrap();
         assert!(blob.windows(64).all(|w| w != &original[..64]));
 
-        let local = bob.open_file(topic, &file, alice.id()).await.unwrap();
+        let (local, kind) = bob.open_file(topic, &file, alice.id()).await.unwrap();
         assert_eq!(std::fs::read(&local).unwrap(), original);
+        // Named .png but not a PNG: unknown, saved as .download, never opened directly.
+        assert_eq!(kind, FileKind::Other);
+        assert!(local.to_string_lossy().ends_with(".png.download"));
         std::fs::remove_file(path).ok();
     }
 

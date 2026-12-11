@@ -781,9 +781,12 @@ impl Workspace {
                 }
             }
             ServiceEvent::Backup { text, spaces } => self.on_backup(text, spaces, cx),
-            ServiceEvent::FileReady { hash, path, reveal } => {
-                self.on_file_ready(hash, path, reveal, cx)
-            }
+            ServiceEvent::FileReady {
+                hash,
+                path,
+                kind,
+                reveal,
+            } => self.on_file_ready(hash, path, kind, reveal, cx),
             ServiceEvent::FileFailed { hash, error } => self.on_file_failed(hash, error, cx),
             ServiceEvent::Ticket { space, ticket } => {
                 if let Some(inv) = &mut self.invite

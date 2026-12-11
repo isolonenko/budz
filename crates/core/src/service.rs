@@ -124,6 +124,8 @@ pub enum ServiceEvent {
     FileReady {
         hash: [u8; 32],
         path: std::path::PathBuf,
+        /// Decided from the bytes, not the sender's name.
+        kind: crate::FileKind,
         reveal: bool,
     },
     FileFailed {
@@ -304,7 +306,12 @@ async fn handle(
         } => {
             let hash = file.hash;
             let _ = out.send(match node.open_file(space, &file, author).await {
-                Ok(path) => ServiceEvent::FileReady { hash, path, reveal },
+                Ok((path, kind)) => ServiceEvent::FileReady {
+                    hash,
+                    path,
+                    kind,
+                    reveal,
+                },
                 Err(e) => ServiceEvent::FileFailed {
                     hash,
                     error: format!("{e:#}"),

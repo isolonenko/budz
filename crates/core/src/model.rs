@@ -34,6 +34,24 @@ pub struct ChatMessage {
     pub file: Option<FileRef>,
 }
 
+/// What an attachment really is, decided from its bytes on the receiving side
+/// (never from the sender's name or MIME type).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileKind {
+    Image,
+    Pdf,
+    Text,
+    /// Anything else: never opened automatically.
+    Other,
+}
+
+impl FileKind {
+    /// Safe to hand to the system's default app (passive document types).
+    pub fn opens_directly(self) -> bool {
+        !matches!(self, FileKind::Other)
+    }
+}
+
 /// An active member of a space.
 #[derive(Debug, Clone)]
 pub struct Member {

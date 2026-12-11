@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use budz_core::{ChatMessage, FileRef, SpaceId, service::Command};
+use budz_core::{ChatMessage, FileKind, FileRef, SpaceId, service::Command};
 use gpui::{
     AnyElement, Context, FontWeight, ObjectFit, PathPromptOptions, SharedString, div, img,
     prelude::*, px,
@@ -17,11 +17,13 @@ use crate::{
 
 pub(super) enum FileState {
     Loading,
-    Ready(PathBuf),
+    Ready(PathBuf, FileKind),
     Failed,
 }
 
-fn is_image(file: &FileRef) -> bool {
+/// The sender's claim, used only to decide whether to fetch a preview.
+/// What actually renders or opens is decided from the bytes (`FileKind`).
+fn looks_like_image(file: &FileRef) -> bool {
     file.mime.starts_with("image/")
 }
 
@@ -37,7 +39,7 @@ impl Workspace {
     /// Fetch image previews for messages we're about to show.
     pub(super) fn request_previews(&mut self, space: SpaceId, messages: &[ChatMessage]) {
         for m in messages {
-            if let Some(file) = m.file.as_ref().filter(|f| is_image(f))
+            if let Some(file) = m.file.as_ref().filter(|f| looks_like_image(f))
                 && !self.files.contains_key(&file.hash)
             {
                 self.files.insert(file.hash, FileState::Loading);
@@ -88,13 +90,25 @@ impl Workspace {
         &mut self,
         hash: [u8; 32],
         path: PathBuf,
+        kind: FileKind,
         reveal: bool,
         cx: &mut Context<Self>,
     ) {
         if reveal {
-            cx.open_with_system(&path);
+            if kind.opens_directly() {
+                // Images, PDFs and plain text, by content: passive documents.
+                cx.open_with_system(&path);
+            } else {
+                // Unknown or executable content is never launched: show it in its folder.
+                cx.reveal_path(&path);
+                self.toast(
+                    ToastKind::Info,
+                    "Saved, not opened: open it yourself only if you trust it",
+                    cx,
+                );
+            }
         }
-        self.files.insert(hash, FileState::Ready(path));
+        self.files.insert(hash, FileState::Ready(path, kind));
         cx.notify();
     }
 
@@ -129,7 +143,7 @@ impl Workspace {
         };
         let id = SharedString::from(format!("file-{}", hex_short(&file.hash)));
 
-        if is_image(&file) {
+        if looks_like_image(&file) {
             let frame = div()
                 .id(id)
                 .mt(px(6.))
@@ -147,9 +161,20 @@ impl Workspace {
                 .justify_center()
                 .on_click(open);
             let inner: AnyElement = match self.files.get(&file.hash) {
-                Some(FileState::Ready(path)) => img(path.clone())
+                Some(FileState::Ready(path, FileKind::Image)) => img(path.clone())
                     .size_full()
                     .object_fit(ObjectFit::Cover)
+                    .into_any_element(),
+                // Claimed to be an image but isn't one.
+                Some(FileState::Ready(_, _)) => div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(12.))
+                    .text_color(t.text3)
+                    .child(icon("file", 20., t.text3))
+                    .child(format!("{}: not an image", file.name))
                     .into_any_element(),
                 Some(FileState::Failed) => div()
                     .flex()
