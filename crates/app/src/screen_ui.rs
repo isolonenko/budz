@@ -340,7 +340,7 @@ fn capture_loop(
         match monitor
             .capture_image()
             .map_err(|e| e.to_string())
-            .and_then(|i| encode(i))
+            .and_then(encode)
         {
             Ok(jpeg) => {
                 failures = 0;
@@ -386,7 +386,7 @@ fn decode_jpeg(jpeg: &[u8]) -> Option<RenderImage> {
     let mut rgba = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg)
         .ok()?
         .to_rgba8();
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px.swap(0, 2);
     }
     Some(RenderImage::new(vec![image::Frame::new(rgba)]))
