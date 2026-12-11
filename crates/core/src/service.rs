@@ -66,6 +66,9 @@ pub enum Command {
         echo_cancellation: bool,
         noise_suppression: bool,
     },
+    /// Relay list edits from Settings; applied immediately.
+    AddRelay(crate::RelayUrl),
+    RemoveRelay(crate::RelayUrl),
     /// Produce the backup text (identity, spaces, keys).
     Backup,
     /// Per-member playback volume (0.0–2.0) and local mute.
@@ -262,6 +265,8 @@ async fn handle(
             noise_suppression,
         } => node.set_audio_processing(echo_cancellation, noise_suppression),
         Command::PeerMix { peer, gain, muted } => node.set_peer_mix(peer, gain, muted),
+        Command::AddRelay(url) => node.add_relay(&url).await,
+        Command::RemoveRelay(url) => node.remove_relay(&url).await?,
         Command::Backup => {
             let backup = node.backup()?;
             let spaces = backup.spaces.len();

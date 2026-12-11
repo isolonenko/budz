@@ -547,6 +547,24 @@ impl Node {
         }
     }
 
+    /// Starts using a relay right away (also included in new tickets).
+    pub async fn add_relay(&self, url: &RelayUrl) {
+        self.inner.add_relay(url).await;
+    }
+
+    /// Stops using a relay right away and forgets it for every space.
+    pub async fn remove_relay(&self, url: &RelayUrl) -> anyhow::Result<()> {
+        self.inner.relays.lock().unwrap().retain(|r| r != url);
+        self.inner.endpoint.remove_relay(url).await;
+        for info in self.inner.store.spaces()? {
+            if info.relays.contains(url) {
+                let kept: Vec<RelayUrl> = info.relays.into_iter().filter(|r| r != url).collect();
+                self.inner.store.add_space(info.id, &kept)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Takes effect the next time we join voice.
     pub fn set_audio_processing(&self, echo_cancellation: bool, noise_suppression: bool) {
         *self.inner.voice_processing.lock().unwrap() = (echo_cancellation, noise_suppression);

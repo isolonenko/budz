@@ -594,14 +594,15 @@ impl Workspace {
         let Some(url) = parse_relay(&raw) else { return };
         let mut relays = self.profile.relays();
         if !relays.contains(&url) {
-            relays.push(url);
+            relays.push(url.clone());
         }
         match self.profile.set_relays(&relays) {
             Ok(()) => {
+                self.svc.send(Command::AddRelay(url));
                 self.relay_input.update(cx, |i, cx| i.reset(window, cx));
                 self.toast(
                     ToastKind::Ok,
-                    "Relay saved. Restart GameBudz to connect.",
+                    "Relay added. New invite tickets include it.",
                     cx,
                 );
             }
@@ -617,7 +618,10 @@ impl Workspace {
             .filter(|r| r != url)
             .collect();
         match self.profile.set_relays(&relays) {
-            Ok(()) => self.toast(ToastKind::Info, "Relay removed", cx),
+            Ok(()) => {
+                self.svc.send(Command::RemoveRelay(url.clone()));
+                self.toast(ToastKind::Info, "Relay removed", cx)
+            }
             Err(e) => self.toast(ToastKind::Err, format!("Saving relays failed: {e}"), cx),
         }
     }
@@ -2567,7 +2571,7 @@ impl Workspace {
                 div()
                     .text_size(px(12.))
                     .text_color(t.text3)
-                    .child("Changes apply to all spaces on this device after a restart. Relays from invite tickets are added automatically."),
+                    .child("Changes apply right away to all spaces on this device. Relays from invite tickets are added automatically."),
             )
     }
 
