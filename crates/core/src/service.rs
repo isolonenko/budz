@@ -66,6 +66,8 @@ pub enum Command {
         echo_cancellation: bool,
         noise_suppression: bool,
     },
+    /// Produce the backup text (identity, spaces, keys).
+    Backup,
     /// Per-member playback volume (0.0–2.0) and local mute.
     PeerMix {
         peer: crate::EndpointId,
@@ -97,6 +99,10 @@ pub enum ServiceEvent {
     Ticket {
         space: SpaceId,
         ticket: String,
+    },
+    Backup {
+        text: String,
+        spaces: usize,
     },
     Core(CoreEvent),
     /// A command failed; the service keeps running.
@@ -256,6 +262,14 @@ async fn handle(
             noise_suppression,
         } => node.set_audio_processing(echo_cancellation, noise_suppression),
         Command::PeerMix { peer, gain, muted } => node.set_peer_mix(peer, gain, muted),
+        Command::Backup => {
+            let backup = node.backup()?;
+            let spaces = backup.spaces.len();
+            let _ = out.send(ServiceEvent::Backup {
+                text: backup.to_text(),
+                spaces,
+            });
+        }
     }
     Ok(())
 }

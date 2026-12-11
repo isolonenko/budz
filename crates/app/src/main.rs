@@ -57,6 +57,14 @@ impl Root {
                     &ob,
                     window,
                     |this: &mut Self, _, ev: &OnboardingEvent, window, cx| {
+                        if let OnboardingEvent::Restore(text) = ev {
+                            this.screen = match Self::restore(&this.profile, text) {
+                                Ok(name) => Self::start(&this.profile, name, window, cx),
+                                Err(e) => Screen::Failed(format!("Restore failed: {e:#}")),
+                            };
+                            cx.notify();
+                            return;
+                        }
                         if let OnboardingEvent::Named { name, hue } = ev {
                             let saved = this
                                 .profile
@@ -78,6 +86,14 @@ impl Root {
             screen,
             _appearance: appearance,
         }
+    }
+
+    /// Writes a backup into this (fresh) profile and returns the restored name.
+    fn restore(profile: &Profile, text: &str) -> anyhow::Result<String> {
+        let backup = budz_core::backup::Backup::from_text(text)?;
+        anyhow::ensure!(profile.is_fresh(), "this device already has GameBudz data");
+        budz_core::backup::restore(profile, &backup)?;
+        Ok(backup.name)
     }
 
     fn start(

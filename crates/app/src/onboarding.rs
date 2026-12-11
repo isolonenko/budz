@@ -18,12 +18,19 @@ pub enum Step {
     Choose,
     Create,
     Join,
+    /// First run only: paste a backup code instead of starting fresh.
+    Restore,
 }
 
 pub enum OnboardingEvent {
-    Named { name: String, hue: u16 },
+    Named {
+        name: String,
+        hue: u16,
+    },
     Create(String),
     Join(String),
+    /// A validated backup code.
+    Restore(String),
     Cancel,
 }
 
@@ -38,6 +45,7 @@ pub struct Onboarding {
     name_input: Entity<TextInput>,
     space_input: Entity<TextInput>,
     ticket_input: Entity<TextInput>,
+    restore_input: Entity<TextInput>,
     joining: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
@@ -55,8 +63,14 @@ impl Onboarding {
         let name_input = cx.new(|cx| TextInput::new("e.g. Tusker", cx));
         let space_input = cx.new(|cx| TextInput::new("e.g. Thursday Raid", cx));
         let ticket_input = cx.new(|cx| TextInput::new("gbz1…", cx));
+        let restore_input = cx.new(|cx| TextInput::new("gbzbackup1…", cx));
         let mut subs = Vec::new();
-        for input in [&name_input, &space_input, &ticket_input] {
+        subs.push(
+            cx.subscribe_in(&restore_input, window, |this, _, _: &Submit, _, cx| {
+                this.restore(cx)
+            }),
+        );
+        for input in [&name_input, &space_input, &ticket_input, &restore_input] {
             subs.push(cx.subscribe(input, |_, _, _: &Changed, cx| cx.notify()));
         }
         subs.push(
@@ -82,6 +96,7 @@ impl Onboarding {
             name_input,
             space_input,
             ticket_input,
+            restore_input,
             joining: false,
             focus: cx.focus_handle(),
             _subs: subs,
@@ -106,6 +121,7 @@ impl Onboarding {
             Step::Name => self.name_input.focus_handle(cx),
             Step::Create => self.space_input.focus_handle(cx),
             Step::Join => self.ticket_input.focus_handle(cx),
+            Step::Restore => self.restore_input.focus_handle(cx),
             Step::Choose => self.focus.clone(),
         };
         window.focus(&handle, cx);
@@ -163,6 +179,7 @@ impl Onboarding {
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.step {
             Step::Create | Step::Join => self.go(Step::Choose, window, cx),
+            Step::Restore => self.go(Step::Name, window, cx),
             Step::Choose if self.cancellable => cx.emit(OnboardingEvent::Cancel),
             Step::Choose => self.go(Step::Name, window, cx),
             Step::Name => {}
@@ -232,6 +249,139 @@ impl Onboarding {
                 button(t, "continue", "Continue", None, if ok { Variant::Primary } else { Variant::Disabled }, true)
                     .w_full()
                     .on_click(cx.listener(|this, _, w, cx| this.continue_name(w, cx))),
+            )
+            .when(!self.cancellable, |d| {
+                let hover = t.text;
+                d.child(
+                    div()
+                        .id("to-restore")
+                        .flex()
+                        .justify_center()
+                        .gap(px(6.))
+                        .text_size(px(12.))
+                        .text_color(t.text3)
+                        .cursor_pointer()
+                        .hover(move |s| s.text_color(hover))
+                        .child(icon("key-round", 12., t.text3))
+                        .child("Restore from a backup")
+                        .on_click(cx.listener(|this, _, w, cx| this.go(Step::Restore, w, cx))),
+                )
+            })
+    }
+
+    fn parsed_backup(
+        &self,
+        cx: &Context<Self>,
+    ) -> Option<Result<budz_core::backup::Backup, String>> {
+        let text = self.restore_input.read(cx).text().trim().to_owned();
+        (!text.is_empty())
+            .then(|| budz_core::backup::Backup::from_text(&text).map_err(|e| e.to_string()))
+    }
+
+    fn restore(&mut self, cx: &mut Context<Self>) {
+        if let Some(Ok(_)) = self.parsed_backup(cx) {
+            let text = self.restore_input.read(cx).text().trim().to_owned();
+            cx.emit(OnboardingEvent::Restore(text));
+        }
+    }
+
+    fn render_restore(&self, t: &Theme, cx: &mut Context<Self>) -> gpui::Div {
+        let parsed = self.parsed_backup(cx);
+        let status = match &parsed {
+            Some(Ok(b)) => Some((
+                icon("circle-check", 12., t.ok),
+                t.ok,
+                format!(
+                    "Backup for {} · {} space{}",
+                    b.name,
+                    b.spaces.len(),
+                    if b.spaces.len() == 1 { "" } else { "s" }
+                ),
+            )),
+            Some(Err(e)) => Some((
+                icon("circle-alert", 12., t.danger_text),
+                t.danger_text,
+                e.clone(),
+            )),
+            None => None,
+        };
+        let ok = matches!(parsed, Some(Ok(_)));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .child(heading(
+                t,
+                "Restore from a backup",
+                "Paste the backup code you saved. You'll come back as the same person, in the same spaces. Messages sync back from friends.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .items_center()
+                            .child(field_label(t, "Backup code"))
+                            .child(
+                                div()
+                                    .id("paste-backup")
+                                    .h(px(24.))
+                                    .px(px(8.))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(6.))
+                                    .rounded(px(5.))
+                                    .bg(t.bg3)
+                                    .border_1()
+                                    .border_color(t.border)
+                                    .text_size(px(12.))
+                                    .cursor_pointer()
+                                    .child(icon("clipboard", 12., t.text2))
+                                    .child("Paste")
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
+                                            this.restore_input.update(cx, |i, cx| i.set_text(text.trim(), w, cx));
+                                        }
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .px(px(12.))
+                            .py(px(10.))
+                            .rounded(px(6.))
+                            .bg(t.bg0)
+                            .border_1()
+                            .border_color(match &parsed {
+                                Some(Ok(_)) => t.ok,
+                                Some(Err(_)) => t.danger,
+                                None => t.border_strong,
+                            })
+                            .font_family("JetBrains Mono")
+                            .text_size(px(12.))
+                            .overflow_hidden()
+                            .child(self.restore_input.clone()),
+                    )
+                    .children(status.map(|(i, c, text)| {
+                        div().flex().items_center().gap(px(6.)).text_size(px(12.)).text_color(c).child(i).child(text)
+                    })),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .child(
+                        button(t, "back", "Back", None, Variant::Outline, true)
+                            .on_click(cx.listener(|this, _, w, cx| this.back(w, cx))),
+                    )
+                    .child(
+                        button(t, "restore", "Restore", None, if ok { Variant::Primary } else { Variant::Disabled }, true)
+                            .on_click(cx.listener(|this, _, _, cx| this.restore(cx))),
+                    ),
             )
     }
 
@@ -520,6 +670,7 @@ impl Render for Onboarding {
             Step::Choose => self.render_choose(&t, cx),
             Step::Create => self.render_create(&t, window, cx),
             Step::Join => self.render_join(&t, window, cx),
+            Step::Restore => self.render_restore(&t, cx),
         };
         div()
             .track_focus(&self.focus)

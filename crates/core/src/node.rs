@@ -48,6 +48,9 @@ const ANNOUNCE_EVERY: u32 = 4;
 /// Someone silent this long is shown offline.
 const PRESENCE_TIMEOUT: Duration = Duration::from_secs(65);
 
+/// The database file inside the profile directory.
+pub(crate) const DB_FILE: &str = "budz-v3.db";
+
 const MEMBERSHIP_KINDS: &[&str] = &["genesis", "invite", "revoke", "join", "remove", "epoch"];
 
 pub struct NodeConfig {
@@ -143,7 +146,7 @@ impl Node {
     pub async fn spawn(cfg: NodeConfig) -> anyhow::Result<(Self, mpsc::Receiver<CoreEvent>)> {
         let store = match &cfg.data_dir {
             // v3: the encrypted format; earlier databases are left untouched.
-            Some(dir) => Store::open(&dir.join("budz-v3.db"))?,
+            Some(dir) => Store::open(&dir.join(DB_FILE))?,
             None => Store::in_memory()?,
         };
         let mut relays = cfg.relays.clone();
@@ -416,6 +419,49 @@ impl Node {
         self.inner.announce_all().await;
     }
 
+    /// Everything needed to restore this identity and its spaces elsewhere.
+    pub fn backup(&self) -> anyhow::Result<crate::backup::Backup> {
+        let mut spaces = Vec::new();
+        for info in self.inner.store.spaces()? {
+            let keys = self
+                .inner
+                .rt
+                .lock()
+                .unwrap()
+                .get(&info.id)
+                .map(|rt| rt.keys.iter().map(|(e, k)| (*e, k.0)).collect())
+                .unwrap_or_default();
+            // Peers to dial after a restore: recently seen first, then other members.
+            let me = self.id();
+            let mut peers: Vec<EndpointId> = self.inner.store.recent_peers(info.id, 8)?;
+            if let Some(rt) = self.inner.rt.lock().unwrap().get(&info.id) {
+                for (id, _) in rt.membership.active_members() {
+                    if !peers.contains(id) {
+                        peers.push(*id);
+                    }
+                }
+            }
+            let peers = peers
+                .into_iter()
+                .filter(|p| *p != me)
+                .take(8)
+                .map(|p| *p.as_bytes())
+                .collect();
+            spaces.push(crate::backup::SpaceBackup {
+                topic: *info.id.as_bytes(),
+                relays: info.relays.iter().map(|r| r.to_string()).collect(),
+                keys,
+                peers,
+            });
+        }
+        Ok(crate::backup::Backup {
+            secret: self.inner.identity.secret().to_bytes(),
+            name: self.inner.name.clone(),
+            hue: self.inner.hue,
+            spaces,
+        })
+    }
+
     // ── voice ──
 
     /// Joins a voice room: starts the audio engine and connects to the others in it.
@@ -593,11 +639,19 @@ impl Inner {
 
     /// Whether `who` is an active member of any space we're in (connection gating).
     fn is_known_member(&self, who: &EndpointId) -> bool {
-        self.rt
-            .lock()
-            .unwrap()
-            .values()
-            .any(|rt| rt.membership.is_active(who))
+        let rt = self.rt.lock().unwrap();
+        if rt.values().any(|rt| rt.membership.is_active(who)) {
+            return true;
+        }
+        // A space restored from backup has keys but no membership history yet.
+        // Until it syncs, let in the peers we saved for it, so they can bring it.
+        rt.iter().any(|(topic, rt)| {
+            rt.membership.owner.is_none()
+                && self
+                    .store
+                    .recent_peers(*topic, REJOIN_PEERS)
+                    .is_ok_and(|peers| peers.contains(who))
+        })
     }
 
     fn load_rt(&self, topic: TopicId) -> anyhow::Result<()> {
@@ -714,12 +768,16 @@ impl Inner {
         self.load_rt(topic)?;
         self.store
             .set_name(topic, self.me(), &self.name, Some(self.hue))?;
+        // Make known peers dialable through our relays. Without relays there's no
+        // address to add, and an empty entry could clobber a better one.
         let relays = self.relays.lock().unwrap().clone();
-        for peer in &bootstrap {
-            self.lookup.add_endpoint_info(EndpointAddr::from_parts(
-                *peer,
-                relays.iter().cloned().map(TransportAddr::Relay),
-            ));
+        if !relays.is_empty() {
+            for peer in &bootstrap {
+                self.lookup.add_endpoint_info(EndpointAddr::from_parts(
+                    *peer,
+                    relays.iter().cloned().map(TransportAddr::Relay),
+                ));
+            }
         }
         let (sender, receiver) = self.gossip.subscribe(topic, bootstrap).await?.split();
         let space = Space {
@@ -2100,6 +2158,76 @@ mod tests {
             )
         })
         .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn backup_restores_identity_spaces_and_keys() {
+        let (alice, _a) = node("alice").await;
+        let (bob, mut bob_rx) = node("bob").await;
+        let space = alice.create_space("crew").await.unwrap();
+        let topic = space.id();
+        let bob_space = bob
+            .join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        let room = general(&bob, topic);
+        let alice_id = alice.id();
+        let text = alice.backup().unwrap().to_text();
+        alice.shutdown().await.unwrap(); // the old device is gone
+
+        let dir = std::env::temp_dir().join(format!("budz-restore-node-{}", rand::random::<u64>()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let profile = crate::Profile { dir: dir.clone() };
+        let backup = crate::backup::Backup::from_text(&text).unwrap();
+        crate::backup::restore(&profile, &backup).unwrap();
+        let (restored, mut restored_rx) = Node::spawn(NodeConfig {
+            identity: profile.identity().unwrap(),
+            name: "alice".into(),
+            hue: 10,
+            relays: vec![],
+            bind_port: 0,
+            data_dir: Some(dir.clone()),
+        })
+        .await
+        .unwrap();
+        assert_eq!(restored.id(), alice_id, "same identity");
+        // No relays in tests: give the restored device bob's direct address
+        // (in real use the backup's relays make bob reachable).
+        restored
+            .inner
+            .lookup
+            .add_endpoint_info(bob.inner.endpoint.addr());
+        let resumed = restored.resume().await.unwrap();
+        assert_eq!(resumed.len(), 1);
+
+        bob_space.send_chat(&room, "welcome back").await.unwrap();
+        let ev = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                match restored_rx.recv().await {
+                    Some(CoreEvent::Message { message, .. }) if message.text == "welcome back" => {
+                        break message;
+                    }
+                    Some(_) => {}
+                    None => panic!("events closed"),
+                }
+            }
+        })
+        .await
+        .expect("restored device receives and decrypts");
+        assert_eq!(ev.author, bob.id());
+
+        restored
+            .space(topic)
+            .unwrap()
+            .send_chat(&room, "thanks")
+            .await
+            .unwrap();
+        wait_for(
+            &mut bob_rx,
+            |e| matches!(e, CoreEvent::Message { message, .. } if message.text == "thanks"),
+        )
+        .await;
+        std::fs::remove_dir_all(dir).ok();
     }
 
     #[tokio::test(flavor = "multi_thread")]

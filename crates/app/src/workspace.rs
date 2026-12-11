@@ -31,6 +31,8 @@ use crate::{
     theme::{self, Accent, ActiveTheme, Mode, Theme},
 };
 
+#[path = "backup_ui.rs"]
+mod backup_ui;
 #[path = "voice_ui.rs"]
 mod voice_ui;
 
@@ -82,6 +84,7 @@ impl SpaceState {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
     Audio,
+    Backup,
     Relays,
     Appearance,
 }
@@ -168,6 +171,9 @@ pub struct Workspace {
     ptt_down: bool,
     /// Per-member playback volume (percent) and mute-for-me, persisted in prefs.
     peer_mix: HashMap<EndpointId, (u16, bool)>,
+    /// Last backup code produced this session (shown masked).
+    backup_text: Option<String>,
+    backup_revealed: bool,
     /// A newer, signature-verified release.
     update: Option<budz_core::update::Manifest>,
     focus: FocusHandle,
@@ -343,6 +349,8 @@ impl Workspace {
             ptt_down: false,
             update: None,
             peer_mix,
+            backup_text: None,
+            backup_revealed: false,
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -531,7 +539,8 @@ impl Workspace {
                     window.focus(&this.composer.focus_handle(cx), cx);
                     cx.notify();
                 }
-                OnboardingEvent::Named { .. } => {}
+                // Restoring only happens on first run, before the workspace exists.
+                OnboardingEvent::Named { .. } | OnboardingEvent::Restore(_) => {}
             },
         );
         self.overlay = Overlay::Onboarding(entity, sub);
@@ -636,6 +645,7 @@ impl Workspace {
                     match std::env::var("BUDZ_OPEN").as_deref() {
                         Ok("settings") => self.overlay = Overlay::Settings(SettingsTab::Appearance),
                         Ok("audio") => self.overlay = Overlay::Settings(SettingsTab::Audio),
+                        Ok("backup") => self.overlay = Overlay::Settings(SettingsTab::Backup),
                         Ok("voice") => {
                             let room = self.space(first).and_then(|s| {
                                 s.rooms
@@ -690,6 +700,7 @@ impl Workspace {
                     self.list.reset(self.messages.len());
                 }
             }
+            ServiceEvent::Backup { text, spaces } => self.on_backup(text, spaces, cx),
             ServiceEvent::Ticket { space, ticket } => {
                 if let Some(inv) = &mut self.invite
                     && inv.space == space
@@ -2339,6 +2350,13 @@ impl Workspace {
                 cx,
             ))
             .child(nav_item(
+                "tab-backup",
+                "key-round",
+                "Backup",
+                SettingsTab::Backup,
+                cx,
+            ))
+            .child(nav_item(
                 "tab-relays",
                 "radio-tower",
                 "Relays",
@@ -2376,6 +2394,7 @@ impl Workspace {
 
         let content = match tab {
             SettingsTab::Audio => self.render_audio_settings(t, cx),
+            SettingsTab::Backup => self.render_backup_settings(t, cx),
             SettingsTab::Relays => self.render_relays(t, window, cx).into_any_element(),
             SettingsTab::Appearance => self.render_appearance(t, cx).into_any_element(),
         };
@@ -2993,7 +3012,7 @@ fn message_body(t: &Theme, text: &str) -> impl IntoElement {
 }
 
 /// Long unbroken strings (tickets) need explicit break opportunities.
-fn break_anywhere(s: &str) -> String {
+pub(crate) fn break_anywhere(s: &str) -> String {
     s.chars()
         .enumerate()
         .flat_map(|(i, c)| {

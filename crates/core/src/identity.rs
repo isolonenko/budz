@@ -43,6 +43,12 @@ impl Identity {
         Ok(id)
     }
 
+    pub(crate) fn from_secret(secret: [u8; 32]) -> Self {
+        Self {
+            secret: SecretKey::from_bytes(&secret),
+        }
+    }
+
     fn from_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
         let bytes: [u8; 32] = bytes
             .try_into()
@@ -86,6 +92,46 @@ impl Profile {
         Ok(Self { dir })
     }
 
+    fn use_keychain() -> bool {
+        match std::env::var("BUDZ_KEYCHAIN").as_deref() {
+            Ok("1") => true,
+            Ok("0") => false,
+            _ => !cfg!(debug_assertions),
+        }
+    }
+
+    fn keychain_entry(&self) -> anyhow::Result<keyring::Entry> {
+        // One keychain item per profile directory, so test profiles don't collide.
+        let account = blake3::hash(self.dir.to_string_lossy().as_bytes()).to_hex()[..16].to_owned();
+        keyring::Entry::new("dev.budz.budz", &account).context("open keychain")
+    }
+
+    /// Saves a restored identity where [`Profile::identity`] will find it.
+    pub fn store_identity(&self, identity: &Identity) -> anyhow::Result<()> {
+        let file = self.dir.join("identity.key");
+        if Self::use_keychain()
+            && self
+                .keychain_entry()?
+                .set_secret(&identity.secret.to_bytes())
+                .is_ok()
+        {
+            return Ok(());
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        std::fs::write(&file, identity.secret.to_bytes())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600))?;
+        }
+        Ok(())
+    }
+
+    /// Whether this profile has no GameBudz data yet (restore is allowed).
+    pub fn is_fresh(&self) -> bool {
+        !crate::backup::exists(&self.dir)
+    }
+
     /// The device identity.
     ///
     /// Release builds keep it in the OS keychain (macOS Keychain, Windows Credential
@@ -94,17 +140,10 @@ impl Profile {
     /// every rebuild of an unsigned binary. `BUDZ_KEYCHAIN=1|0` overrides either way.
     pub fn identity(&self) -> anyhow::Result<Identity> {
         let file = self.dir.join("identity.key");
-        let use_keychain = match std::env::var("BUDZ_KEYCHAIN").as_deref() {
-            Ok("1") => true,
-            Ok("0") => false,
-            _ => !cfg!(debug_assertions),
-        };
-        if !use_keychain {
+        if !Self::use_keychain() {
             return Identity::load_or_create(&file);
         }
-        // One keychain item per profile directory, so test profiles don't collide.
-        let account = blake3::hash(self.dir.to_string_lossy().as_bytes()).to_hex()[..16].to_owned();
-        let entry = keyring::Entry::new("dev.budz.budz", &account).context("open keychain")?;
+        let entry = self.keychain_entry()?;
         match entry.get_secret() {
             Ok(bytes) => Identity::from_bytes(&bytes),
             Err(keyring::Error::NoEntry) => {

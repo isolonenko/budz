@@ -9,7 +9,9 @@ Status: implemented in M1.5 unless marked *planned*. Reviewed against automated 
 - Each device generates an ed25519 keypair; the public key is the user id (iroh `EndpointId`).
 - Release builds keep the secret in the OS keychain (macOS Keychain, Windows Credential Manager, Secret Service) and migrate an older `identity.key` file into it. Debug builds use the file, because macOS re-prompts for keychain access after every rebuild of an unsigned binary. `BUDZ_KEYCHAIN=1|0` overrides.
 - Everything else secret is derived from it with HKDF-SHA256: the member's X-Wing keypair and the local key that encrypts space keys at rest.
-- Lost key = lost identity. *Planned:* export/backup, multi-device linking.
+- **Backup** (Settings › Backup): a `gbzbackup1…` text code with a checksum holding the identity secret, name, avatar hue, and per space the topic, relays, every space key and up to 8 peers to dial. It's as sensitive as the identity and is meant for a password manager; the copy on the clipboard is wiped after 90 s if unchanged. Restore is offered only on a fresh profile (first run). Message history isn't included; it re-syncs from friends.
+- A restored space has keys but no membership history until it syncs, so until then the connection gate also admits the peers saved in the backup for that space.
+- *Planned:* multi-device linking.
 
 ## Spaces and membership
 

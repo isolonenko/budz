@@ -37,6 +37,9 @@ jobs:
           cargo build --release -p budz-app --target x86_64-apple-darwin
           lipo -create -output budz-universal \
             target/aarch64-apple-darwin/release/budz target/x86_64-apple-darwin/release/budz
+          # Two release builds nearly fill the runner's disk; free it before packaging.
+          rm -rf target
+          df -h .
           mkdir -p dist
           packaging/macos/make-dmg.sh budz-universal "${GITHUB_REF_NAME#v}" dist/GameBudz-macos.dmg
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4

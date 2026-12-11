@@ -3,6 +3,7 @@
 //! Identity, spaces, signed membership, end-to-end encrypted content with
 //! post-quantum key wrapping, local storage and catch-up sync.
 
+pub mod backup;
 mod crypto;
 mod identity;
 mod membership;
