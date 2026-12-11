@@ -39,6 +39,8 @@ mod backup_ui;
 mod files_ui;
 #[path = "games.rs"]
 mod games;
+#[path = "overlay_ui.rs"]
+mod overlay_ui;
 #[path = "screen_ui.rs"]
 mod screen_ui;
 #[path = "search_ui.rs"]
@@ -231,6 +233,8 @@ pub struct Workspace {
     /// Global push-to-talk / mute / deafen shortcuts.
     shortcuts: shortcuts::Shortcuts,
     search: search_ui::SearchState,
+    /// The always-on-top voice overlay window, while open.
+    overlay_window: Option<gpui::WindowHandle<overlay_ui::VoiceOverlay>>,
     /// Now playing: ours and friends'.
     games: games::GamesState,
     search_input: Entity<TextInput>,
@@ -481,6 +485,7 @@ impl Workspace {
             screen: Default::default(),
             search: Default::default(),
             games: Default::default(),
+            overlay_window: None,
             search_input,
             muted_rooms,
             window_active: true,
@@ -1156,6 +1161,15 @@ impl Workspace {
                             });
                             if let Some(room) = room {
                                 self.join_voice(first, room, cx);
+                                if std::env::var_os("BUDZ_OVERLAY").is_some() {
+                                    cx.spawn(async |this, cx| {
+                                        cx.background_executor()
+                                            .timer(Duration::from_secs(4))
+                                            .await;
+                                        let _ = this.update(cx, |this, cx| this.toggle_overlay(cx));
+                                    })
+                                    .detach();
+                                }
                             }
                         }
                         Ok("relays") => self.overlay = Overlay::Settings(SettingsTab::Relays),

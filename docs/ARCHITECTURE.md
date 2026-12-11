@@ -82,7 +82,7 @@ Developed on macOS. Every dependency supports Windows and Linux (X11/Wayland), b
 - [x] **M4** — per-member volume (0–200%) and mute-for-me, from the right-click menu and tile hover, remembered per member; mesh voice
 - [x] **M5** — hosted relay (relay.budz.win, TLS, default), encrypted attachments, `install.sh` (relay or always-on member), relay rotation (admins share a relay list to the space), always-on member (`budz-member`)
 - [ ] **M6** — SFU mode, Telegram notification bot
-- [ ] **M7** — everyday features: rename yourself / avatar colour or picture, edit and delete messages, replies, reactions and emoji picker, OS notifications and @mention alerts, per-room mute, configurable and background push-to-talk, screen sharing, DMs, search
+- [x] **M7** — everyday features: rename yourself and avatar color, edit/delete, replies, emoji reactions, desktop notifications with @mentions/@everyone and per-room mute, global push-to-talk/mute/deafen shortcuts, screen sharing (JPEG frames over `budz/screen/1`), direct messages (private two-person spaces, invite encrypted to the friend's X-Wing key), local message search, interface size and resizable sidebars, now playing (opt-in per game), and an always-on-top voice overlay (a separate window, no game injection)
 
 ## Risks
 

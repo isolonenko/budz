@@ -22,16 +22,23 @@ pub(super) enum Action {
     PushToTalk,
     Mute,
     Deafen,
+    Overlay,
 }
 
 impl Action {
-    pub(super) const ALL: [Action; 3] = [Action::PushToTalk, Action::Mute, Action::Deafen];
+    pub(super) const ALL: [Action; 4] = [
+        Action::PushToTalk,
+        Action::Mute,
+        Action::Deafen,
+        Action::Overlay,
+    ];
 
     fn pref(self) -> &'static str {
         match self {
             Action::PushToTalk => "key_ptt",
             Action::Mute => "key_mute",
             Action::Deafen => "key_deafen",
+            Action::Overlay => "key_overlay",
         }
     }
 
@@ -40,6 +47,7 @@ impl Action {
             Action::PushToTalk => "Push to talk",
             Action::Mute => "Toggle mute",
             Action::Deafen => "Toggle deafen",
+            Action::Overlay => "Toggle overlay",
         }
     }
 }
@@ -209,6 +217,7 @@ impl Workspace {
             Action::PushToTalk => self.set_ptt(pressed, cx),
             Action::Mute if pressed => self.toggle_mic(cx),
             Action::Deafen if pressed => self.toggle_deafen(cx),
+            Action::Overlay if pressed => self.toggle_overlay(cx),
             _ => {}
         }
     }

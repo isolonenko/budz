@@ -86,3 +86,12 @@ Crates: `x-wing`, `chacha20poly1305`, `hkdf` + `sha2`, `blake3`, `keyring`, iroh
 - **`budz-member`** is an ordinary member with its own identity key, stored as a 0600 file because servers have no keychain. It can read everything members can, so its server is as sensitive as a member's device. It stores attachment blobs still encrypted and never decrypts them. Remove it like any member.
 - **`install.sh`** verifies the relay binary against SHA-256 hashes pinned in the script. The member binary comes from this project's GitHub releases over HTTPS and is not separately signed yet.
 
+## Everyday features
+
+- **Edits, deletes, reactions, replies** are sealed content validated on every peer: only the author edits, the author or an admin deletes, the newest action wins, and forged ones are ignored.
+- **Direct messages** are private two-person spaces. The invite travels through a shared space, encrypted to the recipient's X-Wing key with the sender, recipient and space bound in as AAD. The recipient's app joins only if the inviter owns the new space and nobody else is in it.
+- **Screen sharing** streams JPEG frames over a members-only QUIC connection (TLS with X25519MLKEM768), like voice. Capture starts only when you press Share.
+- **Now playing** detection runs locally. A game name leaves the device only after you choose Share (or Always for that game), as an encrypted signal to members.
+- **Notifications** show message text in the OS notification center; turn them off or limit to mentions in Settings.
+- **Global shortcuts** register only the combinations you set; plain letters are refused so other apps keep their keys.
+

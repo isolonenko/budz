@@ -15,14 +15,14 @@ use crate::{
 };
 
 /// A person shown in a voice room.
-struct Participant {
-    id: EndpointId,
-    name: String,
-    hue: u16,
-    muted: bool,
-    deafened: bool,
-    speaking: bool,
-    me: bool,
+pub(super) struct Participant {
+    pub(super) id: EndpointId,
+    pub(super) name: String,
+    pub(super) hue: u16,
+    pub(super) muted: bool,
+    pub(super) deafened: bool,
+    pub(super) speaking: bool,
+    pub(super) me: bool,
 }
 
 const METER_SEGMENTS: usize = 40;
@@ -130,7 +130,7 @@ impl Workspace {
         }
     }
 
-    fn participants(&self, space: &SpaceState, room: &str) -> Vec<Participant> {
+    pub(super) fn participants(&self, space: &SpaceState, room: &str) -> Vec<Participant> {
         let mut out = Vec::new();
         if self.in_voice_room(space.id, room)
             && let Some(me) = self.me
@@ -624,6 +624,15 @@ impl Workspace {
                                             cx.notify();
                                         },
                                     )),
+                                )
+                                .child(
+                                    dock_btn("dock-overlay", "picture-in-picture-2", false)
+                                        .when(self.overlay_window.is_some(), |d| {
+                                            d.bg(t.accent_soft)
+                                        })
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.toggle_overlay(cx)),
+                                        ),
                                 )
                                 .child({
                                     let sharing = self.screen.is_sharing();
