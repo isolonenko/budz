@@ -767,7 +767,7 @@ dependencies = [
 
 [[package]]
 name = "budz-app"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "budz-core",
