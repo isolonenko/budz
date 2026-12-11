@@ -166,15 +166,18 @@ fn welcome_titlebar(t: &Theme, controls: bool) -> impl IntoElement {
                 window.start_window_move()
             })
         })
-        .when(controls, |d| {
-            d.window_control_area(gpui::WindowControlArea::Drag)
-        })
         .child(components::logo(18.))
         .child(
             div()
                 .flex_1()
+                .h_full()
                 .flex()
+                .items_center()
                 .justify_center()
+                // Drag region only here, never around the window buttons.
+                .when(controls, |d| {
+                    d.window_control_area(gpui::WindowControlArea::Drag)
+                })
                 .text_size(px(12.))
                 .text_color(t.text3)
                 .child("GameBudz"),
