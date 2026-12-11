@@ -1,0 +1,207 @@
+//! Runs a [`Node`] on its own thread with its own tokio runtime, driven by
+//! commands and reporting events. This is the boundary UIs talk to: GPUI has its
+//! own executor, so it only touches channels, never tokio directly.
+
+use tokio::sync::mpsc;
+
+use crate::{
+    ChatMessage, CoreEvent, Node, NodeConfig, Room, RoomKind, SpaceId, SpaceInfo, SpaceTicket,
+};
+
+const HISTORY_LIMIT: usize = 500;
+
+#[derive(Debug)]
+pub enum Command {
+    CreateSpace {
+        name: String,
+    },
+    JoinSpace {
+        ticket: String,
+    },
+    CreateRoom {
+        space: SpaceId,
+        name: String,
+        kind: RoomKind,
+    },
+    SendChat {
+        space: SpaceId,
+        room: String,
+        text: String,
+    },
+    LoadHistory {
+        space: SpaceId,
+        room: String,
+    },
+    Ticket {
+        space: SpaceId,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct SpaceSnapshot {
+    pub info: SpaceInfo,
+    pub rooms: Vec<Room>,
+}
+
+#[derive(Debug)]
+pub enum ServiceEvent {
+    Ready {
+        me: crate::EndpointId,
+        spaces: Vec<SpaceSnapshot>,
+    },
+    SpaceAdded(SpaceSnapshot),
+    History {
+        space: SpaceId,
+        room: String,
+        messages: Vec<ChatMessage>,
+    },
+    Ticket {
+        space: SpaceId,
+        ticket: String,
+    },
+    Core(CoreEvent),
+    /// A command failed; the service keeps running.
+    Error(String),
+    /// The service could not start or crashed.
+    Fatal(String),
+}
+
+#[derive(Clone)]
+pub struct ServiceHandle {
+    tx: mpsc::UnboundedSender<Command>,
+}
+
+impl ServiceHandle {
+    pub fn send(&self, cmd: Command) {
+        // Fails only if the service thread is gone, which is reported via Fatal.
+        let _ = self.tx.send(cmd);
+    }
+}
+
+pub fn start(cfg: NodeConfig) -> (ServiceHandle, mpsc::UnboundedReceiver<ServiceEvent>) {
+    let (cmd_tx, cmd_rx) = mpsc::unbounded_channel();
+    let (ev_tx, ev_rx) = mpsc::unbounded_channel();
+    std::thread::Builder::new()
+        .name("budz-core".into())
+        .spawn(move || {
+            let rt = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(rt) => rt,
+                Err(e) => {
+                    let _ = ev_tx.send(ServiceEvent::Fatal(format!("tokio runtime: {e}")));
+                    return;
+                }
+            };
+            if let Err(e) = rt.block_on(run(cfg, cmd_rx, ev_tx.clone())) {
+                let _ = ev_tx.send(ServiceEvent::Fatal(format!("{e:#}")));
+            }
+        })
+        .expect("spawn budz-core thread");
+    (ServiceHandle { tx: cmd_tx }, ev_rx)
+}
+
+async fn run(
+    cfg: NodeConfig,
+    mut commands: mpsc::UnboundedReceiver<Command>,
+    out: mpsc::UnboundedSender<ServiceEvent>,
+) -> anyhow::Result<()> {
+    let (node, mut core_events) = Node::spawn(cfg).await?;
+    node.resume().await?;
+    let spaces = node
+        .spaces()?
+        .into_iter()
+        .map(|info| snapshot(&node, info))
+        .collect::<anyhow::Result<_>>()?;
+    let _ = out.send(ServiceEvent::Ready {
+        me: node.id(),
+        spaces,
+    });
+
+    loop {
+        tokio::select! {
+            cmd = commands.recv() => {
+                let Some(cmd) = cmd else { break }; // UI closed
+                if let Err(e) = handle(&node, cmd, &out).await {
+                    let _ = out.send(ServiceEvent::Error(format!("{e:#}")));
+                }
+            }
+            Some(ev) = core_events.recv() => {
+                let _ = out.send(ServiceEvent::Core(ev));
+            }
+        }
+    }
+    node.shutdown().await
+}
+
+fn snapshot(node: &Node, info: SpaceInfo) -> anyhow::Result<SpaceSnapshot> {
+    Ok(SpaceSnapshot {
+        rooms: node.rooms(info.id)?,
+        info,
+    })
+}
+
+fn space(node: &Node, id: SpaceId) -> anyhow::Result<crate::Space> {
+    node.space(id)
+        .ok_or_else(|| anyhow::anyhow!("unknown space {id}"))
+}
+
+async fn handle(
+    node: &Node,
+    cmd: Command,
+    out: &mpsc::UnboundedSender<ServiceEvent>,
+) -> anyhow::Result<()> {
+    match cmd {
+        Command::CreateSpace { name } => {
+            let space = node.create_space(&name).await?;
+            emit_space(node, space.id(), out)?;
+        }
+        Command::JoinSpace { ticket } => {
+            let ticket: SpaceTicket = ticket.parse()?;
+            let space = node.join_space(&ticket).await?;
+            emit_space(node, space.id(), out)?;
+        }
+        Command::CreateRoom {
+            space: id,
+            name,
+            kind,
+        } => {
+            space(node, id)?.create_room(&name, kind).await?;
+        }
+        Command::SendChat {
+            space: id,
+            room,
+            text,
+        } => {
+            space(node, id)?.send_chat(&room, &text).await?;
+        }
+        Command::LoadHistory { space, room } => {
+            let messages = node.history(space, &room, HISTORY_LIMIT)?;
+            let _ = out.send(ServiceEvent::History {
+                space,
+                room,
+                messages,
+            });
+        }
+        Command::Ticket { space: id } => {
+            let ticket = space(node, id)?.ticket().to_string();
+            let _ = out.send(ServiceEvent::Ticket { space: id, ticket });
+        }
+    }
+    Ok(())
+}
+
+fn emit_space(
+    node: &Node,
+    id: SpaceId,
+    out: &mpsc::UnboundedSender<ServiceEvent>,
+) -> anyhow::Result<()> {
+    let info = node
+        .spaces()?
+        .into_iter()
+        .find(|s| s.id == id)
+        .ok_or_else(|| anyhow::anyhow!("space {id} not stored"))?;
+    let _ = out.send(ServiceEvent::SpaceAdded(snapshot(node, info)?));
+    Ok(())
+}

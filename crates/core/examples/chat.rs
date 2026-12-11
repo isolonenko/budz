@@ -1,37 +1,36 @@
-//! M0 smoke test: terminal chat between budz peers.
+//! Terminal client over the same service API the GPUI app uses.
 //!
-//!   cargo run -p budz-relay                                   # terminal 1: local relay on :3340
-//!   cargo run -p budz-core --example chat -- -n alice -r http://localhost:3340 create
-//!   cargo run -p budz-core --example chat -- -n bob join <ticket>
+//!   cargo run -p budz-relay                                     # local relay on :3340
+//!   BUDZ_DIR=/tmp/alice cargo run -p budz-core --example chat -- -n alice -r http://localhost:3340 create friends
+//!   BUDZ_DIR=/tmp/bob   cargo run -p budz-core --example chat -- -n bob join <ticket>
+//!   BUDZ_DIR=/tmp/bob   cargo run -p budz-core --example chat -- -n bob      # resume stored spaces
+//!
+//! Lines typed go to the first space's `general` room.
 
-use std::path::PathBuf;
-
-use budz_core::{CoreEvent, Identity, Node, NodeConfig, RelayUrl, SpaceTicket};
+use budz_core::{
+    CoreEvent, NodeConfig, Profile, RelayUrl, RoomKind, SpaceId,
+    service::{self, Command, ServiceEvent},
+};
 use clap::Parser;
 
 #[derive(Parser)]
 struct Args {
-    /// Display name.
+    /// Display name (saved to the profile).
     #[arg(short, long)]
-    name: String,
-    /// Relay URL (repeatable). When joining, the ticket's relays are added.
+    name: Option<String>,
+    /// Extra relay URL (repeatable).
     #[arg(short, long)]
     relay: Vec<RelayUrl>,
-    /// Key file; defaults to a fresh throwaway identity.
-    #[arg(long)]
-    key: Option<PathBuf>,
-    #[arg(long, default_value_t = 0)]
-    port: u16,
     #[command(subcommand)]
-    cmd: Cmd,
+    cmd: Option<Cmd>,
 }
 
 #[derive(clap::Subcommand)]
 enum Cmd {
-    /// Create a new space and print its ticket.
-    Create,
+    /// Create a new space.
+    Create { name: String },
     /// Join a space from a ticket.
-    Join { ticket: SpaceTicket },
+    Join { ticket: String },
 }
 
 #[tokio::main]
@@ -40,54 +39,20 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
         .init();
     let args = Args::parse();
-
-    let identity = match &args.key {
-        Some(path) => Identity::load_or_create(path)?,
-        None => Identity::generate(),
-    };
-    let mut relays = args.relay.clone();
-    if let Cmd::Join { ticket } = &args.cmd {
-        for r in &ticket.relays {
-            if !relays.contains(r) {
-                relays.push(r.clone());
-            }
-        }
+    let profile = Profile::from_env()?;
+    if let Some(name) = &args.name {
+        profile.set_name(name)?;
     }
+    let name = profile.name().unwrap_or_else(|| "anon".into());
+    let mut relays = profile.relays();
+    relays.extend(args.relay);
 
-    let node = Node::spawn(NodeConfig {
-        identity,
-        name: args.name.clone(),
+    let (svc, mut events) = service::start(NodeConfig {
+        identity: profile.identity()?,
+        name: name.clone(),
         relays,
-        bind_port: args.port,
-    })
-    .await?;
-    println!("> you are {} ({})", args.name, node.id().fmt_short());
-
-    let (space, mut events) = match &args.cmd {
-        Cmd::Create => node.create_space().await?,
-        Cmd::Join { ticket } => node.join_space(ticket).await?,
-    };
-    println!("> invite: {}", space.ticket());
-    println!("> type and press enter to chat");
-
-    let printer = tokio::spawn(async move {
-        while let Some(ev) = events.recv().await {
-            match ev {
-                CoreEvent::PeerUp(p) => println!("> {} connected", p.fmt_short()),
-                CoreEvent::PeerDown(p) => println!("> {} disconnected", p.fmt_short()),
-                CoreEvent::PeerNamed { peer, name } => {
-                    println!("> {} is {name}", peer.fmt_short())
-                }
-                CoreEvent::Chat {
-                    from, name, text, ..
-                } => {
-                    let who = name.unwrap_or_else(|| from.fmt_short().to_string());
-                    println!("{who}: {text}");
-                }
-                CoreEvent::Lagged => println!("> (missed some messages)"),
-                CoreEvent::Rejected { reason } => println!("> rejected message: {reason}"),
-            }
-        }
+        bind_port: 0,
+        data_dir: Some(profile.dir.clone()),
     });
 
     let (line_tx, mut line_rx) = tokio::sync::mpsc::channel::<String>(16);
@@ -99,19 +64,105 @@ async fn main() -> anyhow::Result<()> {
         }
     });
 
+    let mut current: Option<(SpaceId, String)> = None;
+    let mut cmd = args.cmd;
     loop {
         tokio::select! {
+            ev = events.recv() => {
+                let Some(ev) = ev else { break };
+                match ev {
+                    ServiceEvent::Ready { me, spaces } => {
+                        println!("> you are {name} ({})", me.fmt_short());
+                        for s in &spaces {
+                            println!("> stored space: {} ({} rooms)", s.info.name, s.rooms.len());
+                        }
+                        if let Some(first) = spaces.first() {
+                            select_general(&svc, &mut current, first.info.id, &first.rooms);
+                        }
+                        match cmd.take() {
+                            Some(Cmd::Create { name }) => svc.send(Command::CreateSpace { name }),
+                            Some(Cmd::Join { ticket }) => svc.send(Command::JoinSpace { ticket }),
+                            None => {}
+                        }
+                    }
+                    ServiceEvent::SpaceAdded(s) => {
+                        println!("> joined space '{}'", s.info.name);
+                        select_general(&svc, &mut current, s.info.id, &s.rooms);
+                        svc.send(Command::Ticket { space: s.info.id });
+                    }
+                    ServiceEvent::Ticket { ticket, .. } => println!("> invite: {ticket}"),
+                    ServiceEvent::History { messages, .. } => {
+                        for m in messages {
+                            let who = m.author_name.unwrap_or_else(|| m.author.fmt_short().to_string());
+                            println!("[history] {who}: {}", m.text);
+                        }
+                    }
+                    ServiceEvent::Core(ev) => print_core(ev, &mut current, &svc),
+                    ServiceEvent::Error(e) => println!("> error: {e}"),
+                    ServiceEvent::Fatal(e) => {
+                        println!("> fatal: {e}");
+                        break;
+                    }
+                }
+            }
             line = line_rx.recv() => {
                 let Some(line) = line else { break };
                 let text = line.trim();
-                if !text.is_empty() {
-                    space.send_chat("general", text).await?;
+                match &current {
+                    Some((space, room)) if !text.is_empty() => svc.send(Command::SendChat {
+                        space: *space,
+                        room: room.clone(),
+                        text: text.to_owned(),
+                    }),
+                    None => println!("> no space yet"),
+                    _ => {}
                 }
             }
             _ = tokio::signal::ctrl_c() => break,
         }
     }
+    Ok(())
+}
 
-    printer.abort();
-    node.shutdown().await
+fn select_general(
+    svc: &service::ServiceHandle,
+    current: &mut Option<(SpaceId, String)>,
+    space: SpaceId,
+    rooms: &[budz_core::Room],
+) {
+    if current.is_some() {
+        return;
+    }
+    if let Some(room) = rooms.iter().find(|r| r.kind == RoomKind::Text) {
+        *current = Some((space, room.id.clone()));
+        svc.send(Command::LoadHistory {
+            space,
+            room: room.id.clone(),
+        });
+    }
+}
+
+fn print_core(
+    ev: CoreEvent,
+    current: &mut Option<(SpaceId, String)>,
+    svc: &service::ServiceHandle,
+) {
+    match ev {
+        CoreEvent::PeerUp { peer, .. } => println!("> {} connected", peer.fmt_short()),
+        CoreEvent::PeerDown { peer, .. } => println!("> {} disconnected", peer.fmt_short()),
+        CoreEvent::PeerNamed { peer, name, .. } => println!("> {} is {name}", peer.fmt_short()),
+        CoreEvent::Message { message: m, .. } => {
+            let who = m
+                .author_name
+                .unwrap_or_else(|| m.author.fmt_short().to_string());
+            println!("{who}: {}", m.text);
+        }
+        CoreEvent::RoomCreated { space, room } => {
+            println!("> room #{} ({:?})", room.name, room.kind);
+            select_general(svc, current, space, std::slice::from_ref(&room));
+        }
+        CoreEvent::SpaceRenamed { name, .. } => println!("> space is now '{name}'"),
+        CoreEvent::Lagged { .. } => println!("> (missed some messages; will resync)"),
+        CoreEvent::Rejected { reason, .. } => println!("> rejected: {reason}"),
+    }
 }

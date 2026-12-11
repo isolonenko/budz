@@ -17,6 +17,8 @@ tracing.workspace = true
 futures-lite.workspace = true
 rand.workspace = true
 data-encoding.workspace = true
+rusqlite.workspace = true
+directories.workspace = true
 
 [dev-dependencies]
 clap.workspace = true

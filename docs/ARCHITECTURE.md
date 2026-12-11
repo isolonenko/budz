@@ -17,23 +17,29 @@ Private voice + text chat for a small group of friends. Desktop only. No account
 | `core` | Identity, node, spaces, gossip, tickets; later membership, crypto, storage | M0 |
 | `relay` | iroh-relay server; later TLS/ACME, member allowlist, always-on member, SFU | M0 (dev HTTP only) |
 | `voice` | cpal → webrtc-audio-processing (AEC/NS/AGC) → Opus → QUIC datagrams → jitter buffer | M3 |
-| `app` | GPUI desktop client (+ gpui-component) | M1 |
+| `app` | GPUI desktop client (own widgets; gpui-component targets the `gpui-pre` fork) | M1 |
 
 ## Data model
 
 | Concept | Primitive | Notes |
 |---|---|---|
 | User | ed25519 keypair = iroh `EndpointId` | Name/avatar announced in the space |
-| Space | gossip topic (M0) → persistent synced store (M1) | See "Storage" below |
+| Space | gossip topic + local SQLite | See "Storage and sync" below |
 | Invite | `SpaceTicket` (`budz1…`) | topic + entry peers + relays; M1.5 adds invite secret |
 | Room | `rooms/{id}` entry | `text` \| `voice` |
 | Message | `msg/{room}/{ulid}` entry | unique keys, no LWW conflicts |
 | Attachment | iroh-blobs hash | encrypted before hashing |
 | Presence / typing / voice roster | gossip | ephemeral, never stored |
 
-### Storage (decision pending, M1)
+### Storage and sync (M1)
 
-iroh-docs fits (synced KV, offline catch-up) but lags the rest of iroh: 0.101 pins older iroh-gossip/blobs than we use. Hide it behind a `SpaceStore` trait. Fallback: per-author signed append-only logs over gossip + blobs, persisted locally in redb.
+SQLite (`rusqlite`, bundled) per device. Every persistent thing is a signed `Event` with a ULID; the store keeps the raw signed bytes, so history can be forwarded and still verified.
+
+- **Live:** events are broadcast on the space's gossip topic.
+- **Catch-up:** when a gossip neighbor comes up, each side pulls from the other over ALPN `budz/sync/1`: "here are the ids I have, send what I'm missing". Sending all ids is fine at friend scale (10k messages ≈ 160 KB); switch to range-based reconciliation if it ever matters.
+- **Rejoin after restart:** dial the most recently seen peers of each space through our relays.
+
+iroh-docs was rejected for now: its latest release pins older iroh-gossip/blobs than the rest of the stack.
 
 ## Voice
 
@@ -62,7 +68,7 @@ Views: `SpaceRail` | `RoomList` + voice roster | `ChatView` | `VoicePanel` | `Se
 ## Milestones
 
 - [x] **M0** — two CLI peers chat through a self-hosted relay (`cargo run -p budz-core --example chat`)
-- [ ] **M1** — GPUI text chat: spaces, rooms, invites, persistent history
+- [x] **M1** — GPUI text chat: spaces, rooms, invites, persistent history, catch-up sync
 - [ ] **M1.5** — identity in keychain, signed member list, invite redemption, content encryption (see SECURITY.md)
 - [ ] **M2** — presence, typing, join/leave sounds
 - [ ] **M3** — 1:1 voice with AEC, mute/deafen, push-to-talk
@@ -72,6 +78,5 @@ Views: `SpaceRail` | `RoomList` + voice roster | `ChatView` | `VoicePanel` | `Se
 
 ## Risks
 
-- iroh-docs maintenance (see Storage).
 - API churn in iroh and GPUI: versions are pinned exactly in `Cargo.toml`.
 - Voice is ~half the total effort; text ships first.

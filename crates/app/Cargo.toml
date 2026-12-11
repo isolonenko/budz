@@ -1,0 +1,18 @@
+[package]
+name = "budz-app"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "budz"
+path = "src/main.rs"
+
+[dependencies]
+budz-core = { path = "../core" }
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+tokio = { workspace = true, features = ["sync"] }
+anyhow.workspace = true
+unicode-segmentation = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

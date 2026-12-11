@@ -55,3 +55,49 @@ impl Identity {
         self.secret.sign(data)
     }
 }
+
+/// Per-device app data: identity key, display name, configured relays.
+///
+/// Lives in the OS data dir (e.g. `~/Library/Application Support/dev.budz.budz`),
+/// overridable with `BUDZ_DIR` (handy for running two instances on one machine).
+pub struct Profile {
+    pub dir: std::path::PathBuf,
+}
+
+impl Profile {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let dir = match std::env::var_os("BUDZ_DIR") {
+            Some(dir) => dir.into(),
+            None => directories::ProjectDirs::from("dev", "budz", "budz")
+                .context("no home directory")?
+                .data_dir()
+                .to_path_buf(),
+        };
+        std::fs::create_dir_all(&dir)?;
+        Ok(Self { dir })
+    }
+
+    pub fn identity(&self) -> anyhow::Result<Identity> {
+        Identity::load_or_create(&self.dir.join("identity.key"))
+    }
+
+    pub fn name(&self) -> Option<String> {
+        let name = std::fs::read_to_string(self.dir.join("name.txt")).ok()?;
+        let name = name.trim();
+        (!name.is_empty()).then(|| name.to_owned())
+    }
+
+    pub fn set_name(&self, name: &str) -> anyhow::Result<()> {
+        Ok(std::fs::write(self.dir.join("name.txt"), name.trim())?)
+    }
+
+    /// Relays from `relays.txt` (one URL per line) and `BUDZ_RELAYS` (space-separated).
+    pub fn relays(&self) -> Vec<iroh::RelayUrl> {
+        let file = std::fs::read_to_string(self.dir.join("relays.txt")).unwrap_or_default();
+        let env = std::env::var("BUDZ_RELAYS").unwrap_or_default();
+        file.split_whitespace()
+            .chain(env.split_whitespace())
+            .filter_map(|s| s.parse().ok())
+            .collect()
+    }
+}

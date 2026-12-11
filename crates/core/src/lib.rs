@@ -1,13 +1,17 @@
 //! budz core: networking and state, with no UI.
 //!
-//! M0 scope: identity, one gossip topic per space, signed chat messages,
-//! and invite tickets. Persistence, membership and encryption come in M1/M1.5.
+//! M1 scope: identity, persistent spaces and rooms, signed events stored in SQLite
+//! and pulled from peers on reconnect. Membership and encryption come in M1.5.
 
 mod identity;
+mod model;
 mod node;
+pub mod service;
+mod store;
 mod ticket;
 
-pub use identity::Identity;
+pub use identity::{Identity, Profile};
 pub use iroh::{EndpointId, RelayUrl};
-pub use node::{CoreEvent, Node, NodeConfig, Space};
+pub use model::{ChatMessage, CoreEvent, Room, RoomKind, SpaceId, SpaceInfo};
+pub use node::{Node, NodeConfig, Space};
 pub use ticket::SpaceTicket;
