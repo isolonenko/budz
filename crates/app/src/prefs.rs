@@ -17,6 +17,7 @@ pub struct Prefs {
     pub density: Density,
     pub pattern_avatars: bool,
     pub members_open: bool,
+    pub sounds: bool,
 }
 
 impl Prefs {
@@ -37,6 +38,7 @@ impl Prefs {
             },
             pattern_avatars: p.pref("avatars").as_deref() == Some("pattern"),
             members_open: p.pref("members").as_deref() != Some("closed"),
+            sounds: p.pref("sounds").as_deref() != Some("off"),
         }
     }
 
@@ -67,6 +69,7 @@ impl Prefs {
                 },
             ),
             ("members", if self.members_open { "open" } else { "closed" }),
+            ("sounds", if self.sounds { "on" } else { "off" }),
         ];
         for (k, v) in pairs {
             if let Err(e) = p.set_pref(k, v) {

@@ -9,15 +9,15 @@ use std::{
 use anyhow::{Context, anyhow, bail, ensure};
 use budz_proto::{
     Content, Event, EventBody, JOIN_ALPN, JoinRequest, JoinResponse, Payload, PresenceInfo, Role,
-    RoomKind, SYNC_ALPN, Sealed, Signed, SyncRequest, SyncResponse, WIRE_VERSION, Wire,
-    join_proof_message,
+    RoomKind, SYNC_ALPN, Sealed, Signal, Signed, Status, SyncRequest, SyncResponse, WIRE_VERSION,
+    Wire, join_proof_message,
 };
 use futures_lite::StreamExt;
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, PublicKey, RelayConfig, RelayMap, RelayMode, RelayUrl,
     SecretKey, Signature, TransportAddr,
     address_lookup::memory::MemoryLookup,
-    endpoint::{Connection, presets},
+    endpoint::{AfterHandshakeOutcome, Connection, EndpointHooks, WeakConnectionHandle, presets},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use iroh_gossip::{
@@ -30,7 +30,7 @@ use crate::{
     Identity, SpaceTicket,
     crypto::{self, MemberKem, SpaceKey},
     membership::Membership,
-    model::{ChatMessage, CoreEvent, Member, Room, SpaceId, SpaceInfo},
+    model::{ChatMessage, CoreEvent, Link, Member, Room, SpaceId, SpaceInfo},
     store::Store,
 };
 
@@ -41,6 +41,12 @@ const REJOIN_PEERS: usize = 8;
 /// Defaults for new invites (SPEC: "Expires in 7 days · up to 10 uses").
 pub const INVITE_TTL: Duration = Duration::from_secs(7 * 24 * 3600);
 pub const INVITE_USES: u16 = 10;
+
+/// How often we report links; presence is announced every `ANNOUNCE_EVERY` ticks.
+const TICK: Duration = Duration::from_secs(5);
+const ANNOUNCE_EVERY: u32 = 4;
+/// Someone silent this long is shown offline.
+const PRESENCE_TIMEOUT: Duration = Duration::from_secs(65);
 
 const MEMBERSHIP_KINDS: &[&str] = &["genesis", "invite", "revoke", "join", "remove", "epoch"];
 
@@ -79,6 +85,26 @@ struct Inner {
     events: mpsc::Sender<CoreEvent>,
     spaces: Mutex<HashMap<SpaceId, Space>>,
     rt: Mutex<HashMap<SpaceId, SpaceRt>>,
+    /// Our own status, announced in heartbeats.
+    status: Mutex<Status>,
+    /// Last presence per (space, member).
+    seen: Mutex<HashMap<(SpaceId, EndpointId), (std::time::Instant, Status)>>,
+    /// Connections per peer, for path (direct/relay) and RTT reporting.
+    conns: Arc<Mutex<HashMap<EndpointId, Vec<WeakConnectionHandle>>>>,
+}
+
+/// Records every connection so we can report how each peer is reached.
+#[derive(Debug)]
+struct LinkHook(Arc<Mutex<HashMap<EndpointId, Vec<WeakConnectionHandle>>>>);
+
+impl EndpointHooks for LinkHook {
+    async fn after_handshake(&self, conn: &Connection) -> AfterHandshakeOutcome {
+        let mut map = self.0.lock().unwrap();
+        let list = map.entry(conn.remote_id()).or_default();
+        list.retain(|w| w.upgrade().is_some());
+        list.push(conn.weak_handle());
+        AfterHandshakeOutcome::Accept
+    }
 }
 
 /// A running budz peer: one iroh endpoint shared by all spaces.
@@ -120,8 +146,10 @@ impl Node {
         }
 
         let lookup = MemoryLookup::new();
+        let conns = Arc::new(Mutex::new(HashMap::new()));
         let endpoint = Endpoint::builder(presets::Minimal)
             .crypto_provider(pq_only_provider())
+            .hooks(LinkHook(conns.clone()))
             .secret_key(cfg.identity.secret().clone())
             .address_lookup(lookup.clone())
             .relay_mode(RelayMode::Custom(
@@ -148,7 +176,11 @@ impl Node {
             events: events_tx,
             spaces: Mutex::new(HashMap::new()),
             rt: Mutex::new(HashMap::new()),
+            status: Mutex::new(Status::Online),
+            seen: Mutex::new(HashMap::new()),
+            conns,
         });
+        tokio::spawn(heartbeat(Arc::downgrade(&inner)));
         let router = Router::builder(endpoint)
             .accept(
                 GOSSIP_ALPN,
@@ -344,9 +376,57 @@ impl Node {
         Ok(space)
     }
 
+    /// Marks us idle (no input for a while) or back online, and tells everyone.
+    pub async fn set_idle(&self, idle: bool) {
+        *self.inner.status.lock().unwrap() = if idle { Status::Idle } else { Status::Online };
+        self.inner.announce_all().await;
+    }
+
     pub async fn shutdown(self) -> anyhow::Result<()> {
+        *self.inner.status.lock().unwrap() = Status::Offline;
+        // Best effort: tell friends we're leaving instead of making them wait for the timeout.
+        let _ = tokio::time::timeout(Duration::from_secs(1), self.inner.announce_all()).await;
+        // broadcast() only hands the message to the gossip actor; give it a moment to send.
+        tokio::time::sleep(Duration::from_millis(250)).await;
         self.router.shutdown().await?;
         Ok(())
+    }
+}
+
+/// Periodic presence announcements, offline detection and link reports.
+async fn heartbeat(inner: std::sync::Weak<Inner>) {
+    let mut tick = tokio::time::interval(TICK);
+    let mut n: u32 = 0;
+    loop {
+        tick.tick().await;
+        let Some(inner) = inner.upgrade() else { return };
+        if n.is_multiple_of(ANNOUNCE_EVERY) {
+            inner.announce_all().await;
+        }
+        n = n.wrapping_add(1);
+        let expired: Vec<(SpaceId, EndpointId)> = {
+            let mut seen = inner.seen.lock().unwrap();
+            seen.iter_mut()
+                .filter(|(_, (at, status))| {
+                    *status != Status::Offline && at.elapsed() > PRESENCE_TIMEOUT
+                })
+                .map(|(k, v)| {
+                    v.1 = Status::Offline;
+                    *k
+                })
+                .collect()
+        };
+        for (space, peer) in expired {
+            inner
+                .emit(CoreEvent::Presence {
+                    space,
+                    peer,
+                    status: Status::Offline,
+                })
+                .await;
+        }
+        let links = inner.links();
+        inner.emit(CoreEvent::Links { links }).await;
     }
 }
 
@@ -517,6 +597,104 @@ impl Inner {
         let _ = self.events.send(event).await;
     }
 
+    /// Opens presence or a signal: only from active members, under a known epoch key.
+    fn open_ephemeral(
+        &self,
+        topic: TopicId,
+        author: EndpointId,
+        sealed: &Sealed,
+        kind: &[u8],
+    ) -> anyhow::Result<Vec<u8>> {
+        let key = {
+            let rt = self.rt.lock().unwrap();
+            let rt = rt.get(&topic).context("unknown space")?;
+            ensure!(
+                rt.membership.is_active(&author),
+                "ephemeral message from a non-member"
+            );
+            *rt.keys
+                .get(&sealed.epoch)
+                .context("no key for this epoch")?
+        };
+        let aad = [
+            crypto::aad(topic.as_bytes(), author.as_bytes(), None),
+            kind.to_vec(),
+        ]
+        .concat();
+        crypto::open(&key, sealed, &aad)
+    }
+
+    fn seal_ephemeral(&self, topic: TopicId, kind: &[u8], plain: &[u8]) -> Option<Vec<u8>> {
+        let (epoch, key) = self.current_key(topic)?;
+        let aad = [
+            crypto::aad(topic.as_bytes(), self.me().as_bytes(), None),
+            kind.to_vec(),
+        ]
+        .concat();
+        let sealed = crypto::seal(&key, epoch, &aad, plain);
+        let payload = if kind == b"presence" {
+            Payload::Presence(sealed)
+        } else {
+            Payload::Signal(sealed)
+        };
+        Some(self.sign(&payload))
+    }
+
+    async fn announce_all(&self) {
+        let spaces: Vec<Space> = self.spaces.lock().unwrap().values().cloned().collect();
+        for space in spaces {
+            if let Err(e) = space.announce().await {
+                tracing::debug!("announce: {e}");
+            }
+        }
+    }
+
+    /// How each connected member is reached right now.
+    fn links(&self) -> Vec<Link> {
+        let peers: Vec<EndpointId> = {
+            let rt = self.rt.lock().unwrap();
+            let me = self.me();
+            let mut v: Vec<EndpointId> = rt
+                .values()
+                .flat_map(|rt| rt.membership.active_members().map(|(id, _)| *id))
+                .filter(|id| *id != me)
+                .collect();
+            v.sort();
+            v.dedup();
+            v
+        };
+        let conns = self.conns.lock().unwrap();
+        let mut out = Vec::new();
+        for peer in peers {
+            let Some(list) = conns.get(&peer) else {
+                continue;
+            };
+            let mut best: Option<Link> = None;
+            for conn in list.iter().filter_map(WeakConnectionHandle::upgrade) {
+                for path in conn.paths().iter().filter(|p| p.is_selected()) {
+                    let link = Link {
+                        peer,
+                        direct: path.is_ip(),
+                        rtt_ms: path.rtt().as_millis().min(u32::MAX as u128) as u32,
+                        relay: match path.remote_addr() {
+                            TransportAddr::Relay(url) => url.host_str().map(str::to_owned),
+                            _ => None,
+                        },
+                    };
+                    let better = best.as_ref().is_none_or(|b| {
+                        (link.direct, std::cmp::Reverse(link.rtt_ms))
+                            > (b.direct, std::cmp::Reverse(b.rtt_ms))
+                    });
+                    if better {
+                        best = Some(link);
+                    }
+                }
+            }
+            out.extend(best);
+        }
+        out
+    }
+
     fn try_open(
         &self,
         topic: TopicId,
@@ -558,20 +736,8 @@ impl Inner {
         ensure!(!removed, "event from a removed member");
         match payload {
             Payload::Presence(sealed) => {
-                let key = {
-                    let rt = self.rt.lock().unwrap();
-                    let rt = rt.get(&topic).context("unknown space")?;
-                    ensure!(
-                        rt.membership.is_active(&author),
-                        "presence from a non-member"
-                    );
-                    *rt.keys.get(&sealed.epoch).context("no key for presence")?
-                };
-                let info = PresenceInfo::decode(&crypto::open(
-                    &key,
-                    &sealed,
-                    &crypto::aad(topic.as_bytes(), author.as_bytes(), None),
-                )?)?;
+                let plain = self.open_ephemeral(topic, author, &sealed, b"presence")?;
+                let info = PresenceInfo::decode(&plain)?;
                 let hue = info.hue % 360;
                 if self.store.set_name(topic, author, &info.name, Some(hue))? {
                     self.emit(CoreEvent::PeerNamed {
@@ -581,6 +747,35 @@ impl Inner {
                         hue: Some(hue),
                     })
                     .await;
+                }
+                if author != self.me() {
+                    let previous = self
+                        .seen
+                        .lock()
+                        .unwrap()
+                        .insert((topic, author), (std::time::Instant::now(), info.status))
+                        .map(|(_, s)| s);
+                    if previous != Some(info.status) {
+                        self.emit(CoreEvent::Presence {
+                            space: topic,
+                            peer: author,
+                            status: info.status,
+                        })
+                        .await;
+                    }
+                }
+            }
+            Payload::Signal(sealed) => {
+                let plain = self.open_ephemeral(topic, author, &sealed, b"signal")?;
+                match Signal::decode(&plain)? {
+                    Signal::Typing { room } => {
+                        self.emit(CoreEvent::Typing {
+                            space: topic,
+                            room,
+                            peer: author,
+                        })
+                        .await;
+                    }
                 }
             }
             Payload::Event(Event {
@@ -1032,21 +1227,31 @@ impl Space {
     }
 
     async fn announce(&self) -> anyhow::Result<()> {
-        let Some((epoch, key)) = self.inner.current_key(self.topic) else {
-            return Ok(());
-        };
         let info = PresenceInfo {
             name: self.inner.name.clone(),
             hue: self.inner.hue,
+            status: *self.inner.status.lock().unwrap(),
         };
-        let aad = crypto::aad(self.topic.as_bytes(), self.inner.me().as_bytes(), None);
-        let bytes = self.inner.sign(&Payload::Presence(crypto::seal(
-            &key,
-            epoch,
-            &aad,
-            &info.encode(),
-        )));
-        self.sender.broadcast(bytes.into()).await?;
+        if let Some(bytes) = self
+            .inner
+            .seal_ephemeral(self.topic, b"presence", &info.encode())
+        {
+            self.sender.broadcast(bytes.into()).await?;
+        }
+        Ok(())
+    }
+
+    /// Tells others we're typing in `room`. The UI rate-limits this.
+    pub async fn typing(&self, room: &str) -> anyhow::Result<()> {
+        let signal = Signal::Typing {
+            room: room.to_owned(),
+        };
+        if let Some(bytes) = self
+            .inner
+            .seal_ephemeral(self.topic, b"signal", &signal.encode())
+        {
+            self.sender.broadcast(bytes.into()).await?;
+        }
         Ok(())
     }
 }
@@ -1420,6 +1625,56 @@ mod tests {
             .unwrap();
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(bob_space.remove_member(carol.id()).await.is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn presence_typing_and_links() {
+        let (alice, mut alice_rx) = node("alice").await;
+        let (bob, _b) = node("bob").await;
+        let space = alice.create_space("s").await.unwrap();
+        let bob_space = bob
+            .join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        let room = general(&bob, bob_space.id());
+        // Signals are ephemeral: wait until bob is a gossip neighbor.
+        wait_for(
+            &mut alice_rx,
+            |e| matches!(e, CoreEvent::PeerUp { peer, .. } if *peer == bob.id()),
+        )
+        .await;
+
+        bob_space.typing(&room).await.unwrap();
+        let ev = wait_for(&mut alice_rx, |e| matches!(e, CoreEvent::Typing { .. })).await;
+        let CoreEvent::Typing { peer, room: r, .. } = ev else {
+            unreachable!()
+        };
+        assert_eq!((peer, r), (bob.id(), room));
+
+        bob.set_idle(true).await;
+        wait_for(&mut alice_rx, |e| {
+            matches!(e, CoreEvent::Presence { peer, status: Status::Idle, .. } if *peer == bob.id())
+        })
+        .await;
+
+        let links = alice.inner.links();
+        let link = links
+            .iter()
+            .find(|l| l.peer == bob.id())
+            .expect("link to bob");
+        assert!(link.direct, "local peers connect directly");
+
+        bob.shutdown().await.unwrap();
+        wait_for(&mut alice_rx, |e| {
+            matches!(
+                e,
+                CoreEvent::Presence {
+                    status: Status::Offline,
+                    ..
+                }
+            )
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

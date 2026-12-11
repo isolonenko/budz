@@ -21,8 +21,16 @@ pub const JOIN_ALPN: &[u8] = b"budz/join/1";
 pub enum Payload {
     /// Stored and synced.
     Event(Event),
-    /// Sealed [`PresenceInfo`]. Ephemeral, re-sent to new neighbors.
+    /// Sealed [`PresenceInfo`]. Ephemeral heartbeat, also sent on change.
     Presence(Sealed),
+    /// Sealed [`Signal`]. Ephemeral, never stored.
+    Signal(Sealed),
+}
+
+/// Short-lived hints between members.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Signal {
+    Typing { room: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +104,15 @@ pub enum Content {
 pub struct PresenceInfo {
     pub name: String,
     pub hue: u16,
+    pub status: Status,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    Online,
+    Idle,
+    /// Sent once when the app quits, so friends don't wait for a timeout.
+    Offline,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +201,7 @@ pub trait Wire: Serialize + for<'de> Deserialize<'de> {
 impl Wire for Payload {}
 impl Wire for Content {}
 impl Wire for PresenceInfo {}
+impl Wire for Signal {}
 impl Wire for SyncRequest {}
 impl Wire for SyncResponse {}
 impl Wire for JoinRequest {}

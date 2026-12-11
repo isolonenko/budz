@@ -14,6 +14,8 @@ mod ticket;
 
 pub use identity::{Identity, Profile};
 pub use iroh::{EndpointId, RelayUrl};
-pub use model::{ChatMessage, CoreEvent, Member, Role, Room, RoomKind, SpaceId, SpaceInfo};
+pub use model::{
+    ChatMessage, CoreEvent, Link, Member, Role, Room, RoomKind, SpaceId, SpaceInfo, Status,
+};
 pub use node::{INVITE_TTL, INVITE_USES, Node, NodeConfig, Space, pq_only_provider};
 pub use ticket::SpaceTicket;

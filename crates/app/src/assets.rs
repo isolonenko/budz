@@ -10,6 +10,7 @@ use rust_embed::RustEmbed;
 #[include = "fonts/*.ttf"]
 #[include = "icons/*.svg"]
 #[include = "logo/*.svg"]
+#[include = "sounds/*.mp3"]
 pub struct Assets;
 
 impl AssetSource for Assets {

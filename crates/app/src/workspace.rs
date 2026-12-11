@@ -8,7 +8,8 @@ use std::{
 };
 
 use budz_core::{
-    ChatMessage, CoreEvent, EndpointId, Profile, RelayUrl, Role, Room, RoomKind, SpaceId,
+    ChatMessage, CoreEvent, EndpointId, Link, Profile, RelayUrl, Role, Room, RoomKind, SpaceId,
+    Status as Presence,
     service::{Command, ServiceEvent, ServiceHandle, SpaceSnapshot},
 };
 use gpui::{
@@ -21,17 +22,23 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::{
     components::{
         AvatarOpts, IconState, Status, Variant, avatar, button, icon, icon_button, initials, logo,
-        section_label, segment, segmented, short_id, spinner, transparent,
+        section_label, segment, segmented, short_id, spinner, toggle, transparent,
     },
     input::{Changed, Submit, TextInput},
     onboarding::{Onboarding, OnboardingEvent, Step, field},
     prefs::{Density, Prefs},
+    sounds::{self, Sound},
     theme::{self, Accent, ActiveTheme, Mode, Theme},
 };
 
 actions!(workspace, [Dismiss]);
 
 const TOAST_MS: u64 = 2600;
+/// How long a typing hint lasts without a repeat, and how often we send one.
+const TYPING_TTL: Duration = Duration::from_secs(5);
+const TYPING_EVERY: Duration = Duration::from_secs(3);
+/// No input for this long marks us idle.
+const IDLE_AFTER: Duration = Duration::from_secs(5 * 60);
 const MEMBERS_MIN_WIDTH: f32 = 1100.;
 
 struct MemberInfo {
@@ -46,7 +53,10 @@ struct SpaceState {
     last_room: Option<String>,
     unread: HashSet<String>,
     mentions: HashMap<String, u32>,
-    online: HashSet<EndpointId>,
+    /// Members currently online or idle (from encrypted heartbeats).
+    online: HashMap<EndpointId, Presence>,
+    /// room → who is typing, and when we last heard.
+    typing: HashMap<String, HashMap<EndpointId, std::time::Instant>>,
     /// Display names, including people who have since left.
     members: HashMap<EndpointId, MemberInfo>,
     /// Active members and their roles.
@@ -134,6 +144,12 @@ pub struct Workspace {
     deafened: bool,
     /// Set when we learn we were removed from a space; shown as a toast.
     removed_notice: Option<String>,
+    /// A typing event arrived; schedule a re-render to expire it.
+    typing_dirty: bool,
+    last_typing_sent: Option<std::time::Instant>,
+    links: HashMap<EndpointId, Link>,
+    last_activity: std::time::Instant,
+    idle: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -175,7 +191,21 @@ impl Workspace {
                     }
                 },
             ),
-            cx.subscribe(&composer, |_, _, _: &Changed, cx| cx.notify()),
+            cx.subscribe(&composer, |this: &mut Self, input, _: &Changed, cx| {
+                let text = input.read(cx).text().trim().to_owned();
+                let due = this
+                    .last_typing_sent
+                    .is_none_or(|t| t.elapsed() >= TYPING_EVERY);
+                if !text.is_empty()
+                    && !text.starts_with('/')
+                    && due
+                    && let (Some(space), Some(room)) = (this.active_space, this.active_room.clone())
+                {
+                    this.last_typing_sent = Some(std::time::Instant::now());
+                    this.svc.send(Command::Typing { space, room });
+                }
+                cx.notify()
+            }),
             cx.subscribe(&relay_input, |_, _, _: &Changed, cx| cx.notify()),
             cx.subscribe_in(
                 &relay_input,
@@ -183,6 +213,24 @@ impl Workspace {
                 |this: &mut Self, _, _: &Submit, window, cx| this.add_relay(window, cx),
             ),
         ];
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_secs(30))
+                    .await;
+                let alive = this.update(cx, |this, _| {
+                    if !this.idle && this.last_activity.elapsed() >= IDLE_AFTER {
+                        this.idle = true;
+                        this.svc.send(Command::SetIdle(true));
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
         cx.spawn_in(window, async move |this, cx| {
             while let Some(ev) = events.recv().await {
@@ -220,6 +268,11 @@ impl Workspace {
             muted: false,
             deafened: false,
             removed_notice: None,
+            typing_dirty: false,
+            last_typing_sent: None,
+            links: HashMap::new(),
+            last_activity: std::time::Instant::now(),
+            idle: false,
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -250,7 +303,8 @@ impl Workspace {
             last_room: None,
             unread: HashSet::new(),
             mentions: HashMap::new(),
-            online: HashSet::new(),
+            online: HashMap::new(),
+            typing: HashMap::new(),
             roles: snap.members.iter().map(|m| (m.id, m.role)).collect(),
             my_role: snap.my_role,
             members: snap
@@ -314,6 +368,14 @@ impl Workspace {
         self.svc.send(Command::LoadHistory { space, room });
         window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
+    }
+
+    fn mark_active(&mut self) {
+        self.last_activity = std::time::Instant::now();
+        if self.idle {
+            self.idle = false;
+            self.svc.send(Command::SetIdle(false));
+        }
     }
 
     fn mentions_me(&self, text: &str) -> bool {
@@ -523,6 +585,13 @@ impl Workspace {
                 if let Some(name) = self.removed_notice.take() {
                     self.toast(ToastKind::Err, format!("You were removed from {name}"), cx);
                 }
+                if std::mem::take(&mut self.typing_dirty) {
+                    cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(TYPING_TTL).await;
+                        let _ = this.update(cx, |_, cx| cx.notify());
+                    })
+                    .detach();
+                }
             }
             ServiceEvent::Error(e) => {
                 if let Overlay::Onboarding(ob, _) = &self.overlay {
@@ -568,15 +637,42 @@ impl Workspace {
                     s.name = name;
                 }
             }
-            CoreEvent::PeerUp { space, peer } => {
+            // Gossip neighbors aren't presence: friends can be reachable through others.
+            CoreEvent::PeerUp { .. } | CoreEvent::PeerDown { .. } => {}
+            CoreEvent::Presence {
+                space,
+                peer,
+                status,
+            } => {
+                let active = self.active_space == Some(space);
+                let sounds = self.prefs.sounds;
                 if let Some(s) = self.space_mut(space) {
-                    s.online.insert(peer);
+                    let was = s.online.contains_key(&peer);
+                    if status == Presence::Offline {
+                        s.online.remove(&peer);
+                        for typers in s.typing.values_mut() {
+                            typers.remove(&peer);
+                        }
+                    } else {
+                        s.online.insert(peer, status);
+                    }
+                    let is = s.online.contains_key(&peer);
+                    if active && sounds && was != is {
+                        sounds::play(if is { Sound::Join } else { Sound::Leave });
+                    }
                 }
             }
-            CoreEvent::PeerDown { space, peer } => {
+            CoreEvent::Typing { space, room, peer } => {
                 if let Some(s) = self.space_mut(space) {
-                    s.online.remove(&peer);
+                    s.typing
+                        .entry(room)
+                        .or_default()
+                        .insert(peer, std::time::Instant::now());
                 }
+                self.typing_dirty = true;
+            }
+            CoreEvent::Links { links } => {
+                self.links = links.into_iter().map(|l| (l.peer, l)).collect();
             }
             CoreEvent::PeerNamed {
                 space,
@@ -671,10 +767,13 @@ impl Workspace {
             .when(!onboarding, |d| d.child(self.render_badge(t)))
     }
 
-    /// Connection badge. We can't yet tell direct from relayed paths, so the
-    /// badge reports how many friends are reachable (SPEC §4.14 adapted).
+    /// Connection badge (SPEC §4.14): how we reach the friends online in this space.
     fn render_badge(&self, t: &Theme) -> impl IntoElement {
-        let online = self.active().map_or(0, |s| s.online.len());
+        let online: Vec<EndpointId> = self
+            .active()
+            .map(|s| s.online.keys().copied().collect())
+            .unwrap_or_default();
+        let links: Vec<&Link> = online.iter().filter_map(|p| self.links.get(p)).collect();
         let (lead, label, bg, fg): (AnyElement, String, Rgba, Rgba) = match &self.conn {
             Conn::Starting => (
                 spinner("badge-spin", 12., t.accent_text),
@@ -688,11 +787,33 @@ impl Workspace {
                 t.danger_soft,
                 t.danger_text,
             ),
-            Conn::Ready if online > 0 => (
+            Conn::Ready if !links.is_empty() && links.iter().all(|l| l.direct) => (
                 icon("arrow-left-right", 12., t.ok).into_any_element(),
-                format!("{online} online"),
+                format!(
+                    "Direct P2P · {} ms",
+                    links.iter().map(|l| l.rtt_ms).min().unwrap_or(0)
+                ),
                 t.ok_soft,
                 t.ok,
+            ),
+            Conn::Ready if !links.is_empty() => {
+                let host = links
+                    .iter()
+                    .find_map(|l| l.relay.clone())
+                    .map(|h| h.split('.').next().unwrap_or(&h).to_owned())
+                    .unwrap_or_else(|| "relay".into());
+                (
+                    icon("radio-tower", 12., t.text2).into_any_element(),
+                    format!("Via relay · {host}"),
+                    t.bg3,
+                    t.text2,
+                )
+            }
+            Conn::Ready if !online.is_empty() => (
+                icon("users", 12., t.text2).into_any_element(),
+                format!("{} online", online.len()),
+                t.bg3,
+                t.text2,
             ),
             Conn::Ready => (
                 icon("radio-tower", 12., t.text2).into_any_element(),
@@ -1295,7 +1416,7 @@ impl Workspace {
             .children(banner)
             .child(header)
             .child(messages)
-            .child(div().h(px(22.)).flex_none()) // typing indicator row (M2)
+            .child(self.render_typing(t))
             .child(composer);
 
         div()
@@ -1306,6 +1427,63 @@ impl Workspace {
             .bg(t.bg2)
             .child(chat)
             .when(show_members, |d| d.child(self.render_members(t, cx)))
+    }
+
+    /// Fixed 22px row above the composer (SPEC §4.9).
+    fn render_typing(&self, t: &Theme) -> impl IntoElement {
+        let names: Vec<String> = self
+            .active()
+            .zip(self.active_room.as_ref())
+            .and_then(|(s, room)| s.typing.get(room).map(|typers| (s, typers)))
+            .map(|(s, typers)| {
+                let mut v: Vec<String> = typers
+                    .iter()
+                    .filter(|(id, at)| at.elapsed() < TYPING_TTL && Some(**id) != self.me)
+                    .map(|(id, _)| {
+                        s.members
+                            .get(id)
+                            .map(|m| m.name.clone())
+                            .unwrap_or_else(|| id.fmt_short().to_string())
+                    })
+                    .collect();
+                v.sort();
+                v
+            })
+            .unwrap_or_default();
+        let row = div()
+            .h(px(22.))
+            .flex_none()
+            .px(px(18.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .text_size(px(12.))
+            .text_color(t.text3);
+        if names.is_empty() {
+            return row;
+        }
+        let dots = div().flex().gap(px(3.)).children(
+            [1.0, 0.7, 0.4]
+                .into_iter()
+                .map(|o| div().size(px(4.)).rounded_full().bg(t.text3).opacity(o)),
+        );
+        let strong = |n: &str| {
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(t.text2)
+                .child(n.to_owned())
+        };
+        let text = match names.as_slice() {
+            [one] => div().flex().child(strong(one)).child("\u{a0}is typing…"),
+            [a, b] => div()
+                .flex()
+                .child(strong(a))
+                .child("\u{a0}and\u{a0}")
+                .child(strong(b))
+                .child("\u{a0}are typing…"),
+            _ => div().child("Several people are typing…"),
+        };
+        row.child(dots).child(text)
     }
 
     fn render_message(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
@@ -1472,6 +1650,7 @@ impl Workspace {
             role: Role,
         }
         let mut online = Vec::new();
+        let mut idle = Vec::new();
         let mut offline = Vec::new();
         for (id, role) in &space.roles {
             let (name, hue) = if Some(*id) == self.me {
@@ -1491,19 +1670,23 @@ impl Workspace {
                 hue,
                 role: *role,
             };
-            if Some(*id) == self.me || space.online.contains(id) {
-                online.push(row);
-            } else {
-                offline.push(row);
+            match space.online.get(id) {
+                _ if Some(*id) == self.me && !self.idle => online.push(row),
+                _ if Some(*id) == self.me => idle.push(row),
+                Some(Presence::Online) => online.push(row),
+                Some(Presence::Idle) => idle.push(row),
+                _ => offline.push(row),
             }
         }
         let me = self.me;
         online.sort_by_key(|r| (Some(r.id) != me, r.name.to_lowercase()));
         offline.sort_by_key(|r| r.name.to_lowercase());
+        idle.sort_by_key(|r| r.name.to_lowercase());
 
-        let render_row = |r: Row, on: bool, cx: &mut Context<Self>| {
+        let render_row = |r: Row, status: Status, cx: &mut Context<Self>| {
+            let on = status != Status::Offline;
             let mut o = AvatarOpts::new(26., r.hue, t.bg1);
-            o.status = Some(if on { Status::Online } else { Status::Offline });
+            o.status = Some(status);
             o.dim = !on;
             o.pattern = self.prefs.pattern_avatars;
             let hover = t.bg_hover;
@@ -1557,7 +1740,19 @@ impl Workspace {
                 .child(section_label(t, format!("ONLINE — {}", online.len()))),
         );
         for r in online {
-            col = col.child(render_row(r, true, cx));
+            col = col.child(render_row(r, Status::Online, cx));
+        }
+        if !idle.is_empty() {
+            col = col.child(
+                div()
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .child(section_label(t, format!("IDLE — {}", idle.len()))),
+            );
+            for r in idle {
+                col = col.child(render_row(r, Status::Idle, cx));
+            }
         }
         if !offline.is_empty() {
             col = col.child(
@@ -1568,7 +1763,7 @@ impl Workspace {
                     .child(section_label(t, format!("OFFLINE — {}", offline.len()))),
             );
             for r in offline {
-                col = col.child(render_row(r, false, cx));
+                col = col.child(render_row(r, Status::Offline, cx));
             }
         }
         col
@@ -2368,6 +2563,20 @@ impl Workspace {
                 "How people without a picture are drawn. Nothing is uploaded.",
                 avatars.into_any_element(),
             ))
+            .child(setting_row(
+                "Sounds",
+                "Play a sound when friends come online or leave.",
+                toggle(t, "sounds-toggle", p.sounds)
+                    .on_click(cx.listener(|this, _, w, cx| {
+                        let mut np = this.prefs;
+                        np.sounds = !np.sounds;
+                        this.set_prefs(np, w, cx);
+                        if np.sounds {
+                            sounds::play(Sound::Join);
+                        }
+                    }))
+                    .into_any_element(),
+            ))
     }
 
     // ── toasts ───────────────────────────────────────────────
@@ -2440,6 +2649,8 @@ impl Render for Workspace {
         div()
             .key_context("Workspace")
             .track_focus(&self.focus)
+            .on_mouse_move(cx.listener(|this, _, _, _| this.mark_active()))
+            .capture_key_down(cx.listener(|this, _, _, _| this.mark_active()))
             .on_action(cx.listener(Self::dismiss))
             .relative()
             .size_full()

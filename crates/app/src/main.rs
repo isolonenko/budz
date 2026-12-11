@@ -3,6 +3,7 @@ mod components;
 mod input;
 mod onboarding;
 mod prefs;
+mod sounds;
 mod theme;
 mod workspace;
 

@@ -45,6 +45,11 @@ pub enum Command {
         space: SpaceId,
         member: crate::EndpointId,
     },
+    Typing {
+        space: SpaceId,
+        room: String,
+    },
+    SetIdle(bool),
 }
 
 #[derive(Debug, Clone)]
@@ -209,6 +214,10 @@ async fn handle(
         Command::RemoveMember { space: id, member } => {
             space(node, id)?.remove_member(member).await?;
         }
+        Command::Typing { space: id, room } => {
+            space(node, id)?.typing(&room).await?;
+        }
+        Command::SetIdle(idle) => node.set_idle(idle).await,
     }
     Ok(())
 }

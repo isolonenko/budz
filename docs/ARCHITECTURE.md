@@ -29,7 +29,7 @@ Private voice + text chat for a small group of friends. Desktop only. No account
 | Room | `rooms/{id}` entry | `text` \| `voice` |
 | Message | `msg/{room}/{ulid}` entry | unique keys, no LWW conflicts |
 | Attachment | iroh-blobs hash | encrypted before hashing |
-| Presence / typing / voice roster | gossip | ephemeral, never stored |
+| Presence / typing / voice roster | sealed gossip payloads | ephemeral, never stored; presence every 20 s, offline after 65 s or on quit |
 
 ### Storage and sync (M1)
 
@@ -74,7 +74,7 @@ Developed on macOS. Every dependency supports Windows and Linux (X11/Wayland), b
 - [x] **M0** — two CLI peers chat through a self-hosted relay (`cargo run -p budz-core --example chat`)
 - [x] **M1** — GPUI text chat: spaces, rooms, invites, persistent history, catch-up sync
 - [x] **M1.5** — identity in keychain, signed membership, invites, E2E encryption, post-quantum key exchange and key wrapping (see SECURITY.md)
-- [ ] **M2** — presence, typing, join/leave sounds
+- [x] **M2** — presence (online/idle/offline heartbeats), typing, join/leave sounds, direct-vs-relay badge with RTT
 - [ ] **M3** — 1:1 voice with AEC, mute/deafen, push-to-talk
 - [ ] **M4** — mesh voice ≤6, speaking indicator, per-user volume
 - [ ] **M5** — attachments, relay TLS + `install.sh`, relay rotation, always-on member

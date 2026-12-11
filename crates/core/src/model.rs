@@ -1,6 +1,6 @@
 //! Plain data handed to the UI.
 
-pub use budz_proto::{Role, RoomKind};
+pub use budz_proto::{Role, RoomKind, Status};
 use iroh::{EndpointId, RelayUrl};
 use iroh_gossip::TopicId;
 use ulid::Ulid;
@@ -41,6 +41,17 @@ pub struct Member {
     pub role: Role,
 }
 
+/// The path we use to reach a peer.
+#[derive(Debug, Clone)]
+pub struct Link {
+    pub peer: EndpointId,
+    /// Direct UDP (true) or through a relay (false).
+    pub direct: bool,
+    pub rtt_ms: u32,
+    /// Relay host when relayed.
+    pub relay: Option<String>,
+}
+
 /// Something that happened, for the UI to render.
 #[derive(Debug, Clone)]
 pub enum CoreEvent {
@@ -70,6 +81,22 @@ pub enum CoreEvent {
     SpaceRenamed {
         space: SpaceId,
         name: String,
+    },
+    /// A member's presence changed (heartbeats; offline after a timeout or on quit).
+    Presence {
+        space: SpaceId,
+        peer: EndpointId,
+        status: Status,
+    },
+    /// A member is typing in a room. Lasts a few seconds unless repeated.
+    Typing {
+        space: SpaceId,
+        room: String,
+        peer: EndpointId,
+    },
+    /// How we currently reach each connected peer.
+    Links {
+        links: Vec<Link>,
     },
     /// Someone joined, left or was removed (or roles changed).
     MembersChanged {

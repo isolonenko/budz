@@ -111,6 +111,8 @@ async fn main() -> anyhow::Result<()> {
                 let Some(line) = line else { break };
                 let text = line.trim();
                 match &current {
+                    Some((space, room)) if text == "/typing" => svc.send(Command::Typing { space: *space, room: room.clone() }),
+                    Some(_) if text == "/idle" => svc.send(Command::SetIdle(true)),
                     Some((space, room)) if !text.is_empty() => svc.send(Command::SendChat {
                         space: *space,
                         room: room.clone(),
@@ -173,6 +175,20 @@ fn print_core(
                     .collect::<Vec<_>>()
                     .join(", ")
             )
+        }
+        CoreEvent::Presence { peer, status, .. } => {
+            println!("> {} is {status:?}", peer.fmt_short())
+        }
+        CoreEvent::Typing { .. } => {}
+        CoreEvent::Links { links } => {
+            for l in links {
+                println!(
+                    "> link {}: {} {} ms",
+                    l.peer.fmt_short(),
+                    if l.direct { "direct" } else { "relay" },
+                    l.rtt_ms
+                );
+            }
         }
         CoreEvent::Lagged { .. } => println!("> (missed some messages; will resync)"),
         CoreEvent::Rejected { reason, .. } => println!("> rejected: {reason}"),
