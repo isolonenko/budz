@@ -45,6 +45,18 @@ pub enum Command {
         space: SpaceId,
         member: crate::EndpointId,
     },
+    Reply {
+        space: SpaceId,
+        room: String,
+        text: String,
+        reply_to: ulid::Ulid,
+    },
+    React {
+        space: SpaceId,
+        id: ulid::Ulid,
+        emoji: String,
+        on: bool,
+    },
     EditMessage {
         space: SpaceId,
         id: ulid::Ulid,
@@ -288,6 +300,22 @@ async fn handle(
         }
         Command::RemoveMember { space: id, member } => {
             space(node, id)?.remove_member(member).await?;
+        }
+        Command::Reply {
+            space: id,
+            room,
+            text,
+            reply_to,
+        } => {
+            space(node, id)?.reply(&room, &text, reply_to).await?;
+        }
+        Command::React {
+            space: id,
+            id: msg,
+            emoji,
+            on,
+        } => {
+            space(node, id)?.react(msg, &emoji, on).await?;
         }
         Command::EditMessage {
             space: id,

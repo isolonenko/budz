@@ -67,6 +67,8 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let mut current: Option<(SpaceId, String)> = None;
+    // Newest message seen, for /reply and /react.
+    let mut last_msg: Option<budz_core::Ulid> = None;
     let mut voice_room: Option<String> = None;
     let mut cmd = args.cmd;
     loop {
@@ -108,6 +110,9 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                     ServiceEvent::Core(ev) => {
+                        if let CoreEvent::Message { message, .. } = &ev {
+                            last_msg = Some(message.id);
+                        }
                         if let CoreEvent::RoomCreated { room, .. } = &ev
                             && room.kind == RoomKind::Voice
                         {
@@ -134,6 +139,22 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                     Some(_) if text == "/leave" => svc.send(Command::LeaveVoice),
+                    Some((space, room)) if text.starts_with("/reply ") && last_msg.is_some() => {
+                        svc.send(Command::Reply {
+                            space: *space,
+                            room: room.clone(),
+                            text: text["/reply ".len()..].into(),
+                            reply_to: last_msg.unwrap(),
+                        })
+                    }
+                    Some((space, _)) if text.starts_with("/react ") && last_msg.is_some() => {
+                        svc.send(Command::React {
+                            space: *space,
+                            id: last_msg.unwrap(),
+                            emoji: text["/react ".len()..].trim().into(),
+                            on: true,
+                        })
+                    }
                     Some((space, room)) if text.starts_with("/file ") => svc.send(Command::SendFile {
                         space: *space,
                         room: room.clone(),
@@ -196,6 +217,13 @@ fn print_core(
         CoreEvent::SpaceRelays { relays, .. } => println!("> space relays: {relays:?}"),
         CoreEvent::MessageEdited { text, .. } => println!("> (edited) {text}"),
         CoreEvent::MessageDeleted { .. } => println!("> a message was deleted"),
+        CoreEvent::ReactionsChanged { reactions, .. } => {
+            let r: Vec<String> = reactions
+                .iter()
+                .map(|r| format!("{} {}", r.emoji, r.by.len()))
+                .collect();
+            println!("> reactions: {}", r.join("  "));
+        }
         CoreEvent::MembersChanged { members, .. } => {
             println!(
                 "> members: {}",

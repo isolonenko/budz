@@ -208,6 +208,10 @@ pub struct Workspace {
     editing: Option<budz_core::Ulid>,
     /// A delete awaiting its confirming second click.
     confirm_delete: Option<budz_core::Ulid>,
+    /// The message the composer is answering.
+    replying: Option<budz_core::Ulid>,
+    /// Message whose quick-reaction picker is open.
+    picker_for: Option<budz_core::Ulid>,
     backup_revealed: bool,
     /// Result of the last update check, shown in Settings.
     update_status: Option<String>,
@@ -265,8 +269,17 @@ impl Workspace {
                         cx.notify();
                     } else if let (false, Some(room)) = (text.is_empty(), this.active_room.clone())
                     {
-                        this.svc.send(Command::SendChat { space, room, text });
+                        match this.replying.take() {
+                            Some(reply_to) => this.svc.send(Command::Reply {
+                                space,
+                                room,
+                                text,
+                                reply_to,
+                            }),
+                            None => this.svc.send(Command::SendChat { space, room, text }),
+                        }
                         input.update(cx, |i, cx| i.reset(window, cx));
+                        cx.notify();
                     }
                 },
             ),
@@ -419,6 +432,8 @@ impl Workspace {
             clear_composer: false,
             editing: None,
             confirm_delete: None,
+            replying: None,
+            picker_for: None,
             mic_test: None,
             mic_test_starting: false,
             input_speech: false,
@@ -791,6 +806,34 @@ impl Workspace {
         cx.notify();
     }
 
+    fn start_reply(&mut self, id: budz_core::Ulid, window: &mut Window, cx: &mut Context<Self>) {
+        self.cancel_edit(window, cx);
+        self.replying = Some(id);
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    /// Toggles our reaction: adds it unless we already reacted with this emoji.
+    fn toggle_reaction(&mut self, id: budz_core::Ulid, emoji: &str, cx: &mut Context<Self>) {
+        let (Some(space), Some(me)) = (self.active_space, self.me) else {
+            return;
+        };
+        let mine = self
+            .messages
+            .iter()
+            .find(|m| m.id == id)
+            .and_then(|m| m.reactions.iter().find(|r| r.emoji == emoji))
+            .is_some_and(|r| r.by.contains(&me));
+        self.svc.send(Command::React {
+            space,
+            id,
+            emoji: emoji.to_owned(),
+            on: !mine,
+        });
+        self.picker_for = None;
+        cx.notify();
+    }
+
     fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.editing.take().is_some() {
             self.composer.update(cx, |i, cx| i.reset(window, cx));
@@ -823,8 +866,12 @@ impl Workspace {
     }
 
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editing.is_some() {
+        if self.picker_for.take().is_some() {
+            cx.notify();
+        } else if self.editing.is_some() {
             self.cancel_edit(window, cx);
+        } else if self.replying.take().is_some() {
+            cx.notify();
         } else if self.menu.take().is_some() || self.invite.take().is_some() {
         } else if let Overlay::Settings(_) = self.overlay {
             self.overlay = Overlay::None;
@@ -1072,6 +1119,18 @@ impl Workspace {
                 {
                     self.messages[ix].text = text;
                     self.messages[ix].edited = true;
+                    self.list.splice(ix..ix + 1, 1);
+                }
+            }
+            CoreEvent::ReactionsChanged {
+                space,
+                id,
+                reactions,
+            } => {
+                if self.active_space == Some(space)
+                    && let Some(ix) = self.messages.iter().position(|m| m.id == id)
+                {
+                    self.messages[ix].reactions = reactions;
                     self.list.splice(ix..ix + 1, 1);
                 }
             }
@@ -1929,6 +1988,39 @@ impl Workspace {
 
         let has_text = !self.composer.read(cx).text().trim().is_empty();
         let composer_focused = self.composer.read(cx).is_focused(window);
+        let replying_strip = self.replying.map(|id| {
+            let who = self
+                .messages
+                .iter()
+                .find(|m| m.id == id)
+                .map(|m| {
+                    self.author(
+                        self.active(),
+                        m.author,
+                        m.author_name.as_deref(),
+                        m.author_hue,
+                    )
+                    .0
+                })
+                .unwrap_or_default();
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(4.))
+                .pb(px(6.))
+                .text_size(px(12.))
+                .text_color(t.text2)
+                .child(icon("corner-up-left", 13., t.accent_text))
+                .child("Replying to")
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.text)
+                        .child(who),
+                )
+                .child(div().text_color(t.text3).child("· Esc to cancel"))
+        });
         let editing_strip = self.editing.map(|_| {
             div()
                 .flex()
@@ -1951,6 +2043,7 @@ impl Workspace {
             .px(px(16.))
             .pb(px(16.))
             .children(editing_strip)
+            .children(replying_strip)
             // Up in an empty composer edits our last message, like Discord.
             .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "up"
@@ -2139,6 +2232,17 @@ impl Workspace {
                 )
             })
             .children(attachment);
+        let quote = msg
+            .reply_to
+            .as_ref()
+            .map(|r| self.render_reply_quote(&t, r, ix, cx));
+        let reactions = self.render_reactions(&t, msg, ix, cx);
+        let body = div()
+            .flex()
+            .flex_col()
+            .children(quote)
+            .child(body)
+            .children(reactions);
         let actions = self.render_message_actions(&t, msg, ix, cx);
         let time = format_time(msg.id.timestamp_ms());
         let (soft_hover, row_bg) = (
@@ -2241,7 +2345,10 @@ impl Workspace {
                 .right(px(16.))
                 .invisible()
                 .group_hover(group.clone(), |s| s.visible())
-                .when(self.confirm_delete == Some(msg.id), |d| d.visible())
+                .when(
+                    self.confirm_delete == Some(msg.id) || self.picker_for == Some(msg.id),
+                    |d| d.visible(),
+                )
                 .child(a)
         }));
         if new_day {
@@ -3718,9 +3825,6 @@ impl Workspace {
         let admin = self
             .active()
             .is_some_and(|s| s.my_role >= Some(Role::Admin));
-        if !mine && !admin {
-            return None;
-        }
         let id = msg.id;
         let arming = self.confirm_delete == Some(id);
         let mut bar = div()
@@ -3733,11 +3837,55 @@ impl Workspace {
             .border_color(t.border)
             .bg(t.bg1)
             .shadow_sm();
+        if self.picker_for == Some(id) {
+            for (i, emoji) in QUICK_REACTIONS.iter().enumerate() {
+                let hover = t.bg_hover;
+                bar = bar.child(
+                    div()
+                        .id(("pick", ix * 16 + i))
+                        .size(px(28.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(5.))
+                        .text_size(px(17.))
+                        .cursor_pointer()
+                        .hover(move |s| s.bg(hover))
+                        .child(*emoji)
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.toggle_reaction(id, emoji, cx)),
+                        ),
+                );
+            }
+            return Some(bar.into_any_element());
+        }
+        bar = bar
+            .child(
+                icon_button(t, ("react-msg", ix), "smile-plus", 26., IconState::Normal).on_click(
+                    cx.listener(move |this, _, _, cx| {
+                        this.picker_for = Some(id);
+                        cx.notify();
+                    }),
+                ),
+            )
+            .child(
+                icon_button(
+                    t,
+                    ("reply-msg", ix),
+                    "corner-up-left",
+                    26.,
+                    IconState::Normal,
+                )
+                .on_click(cx.listener(move |this, _, w, cx| this.start_reply(id, w, cx))),
+            );
         if mine && msg.file.is_none() {
             bar = bar.child(
                 icon_button(t, ("edit-msg", ix), "pencil", 26., IconState::Normal)
                     .on_click(cx.listener(move |this, _, w, cx| this.start_edit(id, w, cx))),
             );
+        }
+        if !mine && !admin {
+            return Some(bar.into_any_element());
         }
         let danger = t.danger;
         bar = bar.child(
@@ -3765,6 +3913,111 @@ impl Workspace {
             );
         }
         Some(bar.into_any_element())
+    }
+}
+
+/// One click in the hover toolbar's picker.
+const QUICK_REACTIONS: [&str; 8] = ["👍", "❤️", "😂", "🔥", "😮", "😢", "🎉", "👀"];
+
+impl Workspace {
+    /// The quoted line above a reply; clicking it scrolls to the original.
+    fn render_reply_quote(
+        &self,
+        t: &Theme,
+        r: &budz_core::ReplyPreview,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let target = r.id;
+        let (name, text) = match r.author {
+            Some(author) => (
+                self.author(self.active(), author, r.author_name.as_deref(), None)
+                    .0,
+                r.text.replace('\n', " "),
+            ),
+            None => (String::new(), "Original message unavailable".into()),
+        };
+        let hover = t.text;
+        div()
+            .id(("quote", ix))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pb(px(2.))
+            .text_size(px(12.))
+            .text_color(t.text3)
+            .cursor_pointer()
+            .hover(move |s| s.text_color(hover))
+            .child(icon("corner-up-left", 12., t.text3))
+            .when(!name.is_empty(), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(t.accent_text)
+                        .child(name),
+                )
+            })
+            .child(
+                div()
+                    .min_w(px(0.))
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .child(text),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(i) = this.messages.iter().position(|m| m.id == target) {
+                    this.list.scroll_to_reveal_item(i);
+                    cx.notify();
+                }
+            }))
+            .into_any_element()
+    }
+
+    /// Reaction chips under a message; ours are highlighted, click toggles.
+    fn render_reactions(
+        &self,
+        t: &Theme,
+        msg: &ChatMessage,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if msg.reactions.is_empty() {
+            return None;
+        }
+        let mut row = div().flex().flex_wrap().gap(px(4.)).pt(px(4.));
+        for (i, r) in msg.reactions.iter().enumerate() {
+            let mine = self.me.is_some_and(|me| r.by.contains(&me));
+            let (id, emoji) = (msg.id, r.emoji.clone());
+            let hover = t.bg_hover;
+            row = row.child(
+                div()
+                    .id(("reaction", ix * 64 + i))
+                    .h(px(24.))
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(if mine { t.accent } else { t.border })
+                    .bg(if mine { t.accent_soft } else { t.bg3 })
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(hover))
+                    .child(div().text_size(px(14.)).child(r.emoji.clone()))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(if mine { t.accent_text } else { t.text2 })
+                            .child(r.by.len().to_string()),
+                    )
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.toggle_reaction(id, &emoji, cx)),
+                    ),
+            );
+        }
+        Some(row.into_any_element())
     }
 }
 

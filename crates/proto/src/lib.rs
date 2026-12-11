@@ -122,6 +122,18 @@ pub enum Content {
     Delete {
         target: Ulid,
     },
+    /// A chat message answering another one.
+    Reply {
+        room: String,
+        text: String,
+        reply_to: Ulid,
+    },
+    /// Adds (`on`) or removes an emoji reaction; each person's newest toggle wins.
+    React {
+        target: Ulid,
+        emoji: String,
+        on: bool,
+    },
 }
 
 /// Points at an encrypted blob: fetch it by `hash` (blake3 of the ciphertext),

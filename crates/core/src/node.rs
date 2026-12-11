@@ -1124,7 +1124,9 @@ impl Inner {
                     self.content_valid(topic, &author, id, sealed.epoch),
                     "content outside the author's membership or epoch"
                 );
-                let content = self.try_open(topic, author, id, &sealed);
+                let content = self
+                    .try_open(topic, author, id, &sealed)
+                    .filter(content_sane);
                 let kind = if content.is_some() {
                     "content"
                 } else {
@@ -1198,7 +1200,10 @@ impl Inner {
             if !self.content_valid(topic, &author, id, sealed.epoch) {
                 continue;
             }
-            if let Some(content) = self.try_open(topic, author, id, &sealed) {
+            if let Some(content) = self
+                .try_open(topic, author, id, &sealed)
+                .filter(content_sane)
+            {
                 self.store.set_content(topic, id, &content)?;
                 self.emit_content(topic, author, id, content).await?;
             }
@@ -1215,51 +1220,44 @@ impl Inner {
     ) -> anyhow::Result<()> {
         let event = match content {
             Content::Chat { room, text } => {
-                // Sync can deliver an edit or delete before the message itself.
-                if self.store.is_deleted(topic, id, author)? {
-                    return Ok(());
-                }
-                let edit = self.store.latest_edit(topic, id, author)?;
-                let member = self.store.member(topic, author)?;
-                CoreEvent::Message {
-                    space: topic,
-                    message: ChatMessage {
-                        id,
-                        room,
-                        author,
-                        author_name: member.as_ref().map(|m| m.name.clone()),
-                        author_hue: member.and_then(|m| m.hue),
-                        edited: edit.is_some(),
-                        text: edit.map(|(_, t)| t).unwrap_or(text),
-                        file: None,
+                match self.chat_message(topic, id, author, room, text, None, None)? {
+                    Some(message) => CoreEvent::Message {
+                        space: topic,
+                        message,
                     },
+                    None => return Ok(()),
                 }
             }
+            Content::Reply {
+                room,
+                text,
+                reply_to,
+            } => match self.chat_message(topic, id, author, room, text, None, Some(reply_to))? {
+                Some(message) => CoreEvent::Message {
+                    space: topic,
+                    message,
+                },
+                None => return Ok(()),
+            },
             Content::Attachment {
                 room,
                 caption,
                 file,
             } => {
-                if self.store.is_deleted(topic, id, author)? {
-                    return Ok(());
-                }
                 self.new_files.notify_one();
-                let edit = self.store.latest_edit(topic, id, author)?;
-                let member = self.store.member(topic, author)?;
-                CoreEvent::Message {
-                    space: topic,
-                    message: ChatMessage {
-                        id,
-                        room,
-                        author,
-                        author_name: member.as_ref().map(|m| m.name.clone()),
-                        author_hue: member.and_then(|m| m.hue),
-                        edited: edit.is_some(),
-                        text: edit.map(|(_, t)| t).unwrap_or(caption),
-                        file: Some(file),
+                match self.chat_message(topic, id, author, room, caption, Some(file), None)? {
+                    Some(message) => CoreEvent::Message {
+                        space: topic,
+                        message,
                     },
+                    None => return Ok(()),
                 }
             }
+            Content::React { target, .. } => CoreEvent::ReactionsChanged {
+                space: topic,
+                id: target,
+                reactions: self.store.reactions(topic, target)?,
+            },
             Content::CreateRoom { room, name, kind } => CoreEvent::RoomCreated {
                 space: topic,
                 room: Room {
@@ -1349,6 +1347,40 @@ impl Inner {
         };
         self.emit(event).await;
         Ok(())
+    }
+
+    /// A chat message as the UI should show it, or `None` if it was deleted.
+    /// Sync can deliver an edit, delete or reaction before the message itself.
+    #[allow(clippy::too_many_arguments)]
+    fn chat_message(
+        &self,
+        topic: TopicId,
+        id: Ulid,
+        author: EndpointId,
+        room: String,
+        text: String,
+        file: Option<FileRef>,
+        reply_to: Option<Ulid>,
+    ) -> anyhow::Result<Option<ChatMessage>> {
+        if self.store.is_deleted(topic, id, author)? {
+            return Ok(None);
+        }
+        let edit = self.store.latest_edit(topic, id, author)?;
+        let member = self.store.member(topic, author)?;
+        Ok(Some(ChatMessage {
+            id,
+            room,
+            author,
+            author_name: member.as_ref().map(|m| m.name.clone()),
+            author_hue: member.and_then(|m| m.hue),
+            edited: edit.is_some(),
+            text: edit.map(|(_, t)| t).unwrap_or(text),
+            file,
+            reply_to: reply_to
+                .map(|t| self.store.reply_preview(topic, t))
+                .transpose()?,
+            reactions: self.store.reactions(topic, id)?,
+        }))
     }
 
     fn sign(&self, payload: &Payload) -> Vec<u8> {
@@ -1680,6 +1712,30 @@ impl Space {
         })
         .await?;
         Ok(room)
+    }
+
+    pub async fn reply(&self, room: &str, text: &str, reply_to: Ulid) -> anyhow::Result<()> {
+        let text = text.trim();
+        ensure!(!text.is_empty(), "message can't be empty");
+        self.publish_content(Content::Reply {
+            room: room.to_owned(),
+            text: text.to_owned(),
+            reply_to,
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Adds or removes our reaction on a message.
+    pub async fn react(&self, target: Ulid, emoji: &str, on: bool) -> anyhow::Result<()> {
+        ensure!(valid_emoji(emoji), "not a reaction");
+        self.publish_content(Content::React {
+            target,
+            emoji: emoji.to_owned(),
+            on,
+        })
+        .await?;
+        Ok(())
     }
 
     /// Replaces the text of one of our own messages.
@@ -2060,6 +2116,19 @@ fn mime_for(name: &str) -> &'static str {
         Some("zip") => "application/zip",
         _ => "application/octet-stream",
     }
+}
+
+/// Rejects content no honest client sends (it stays stored as undecryptable).
+fn content_sane(c: &Content) -> bool {
+    match c {
+        Content::React { emoji, .. } => valid_emoji(emoji),
+        _ => true,
+    }
+}
+
+/// A reaction is a short emoji-like string (no whitespace, at most 32 bytes).
+fn valid_emoji(e: &str) -> bool {
+    !e.is_empty() && e.len() <= 32 && !e.chars().any(char::is_whitespace)
 }
 
 /// Most relays a shared list may carry.
@@ -2995,6 +3064,59 @@ mod tests {
             unreachable!()
         };
         message.id
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replies_and_reactions() {
+        let (alice, mut alice_rx) = node("alice").await;
+        let (bob, mut bob_rx) = node("bob").await;
+        let space = alice.create_space("s").await.unwrap();
+        let topic = space.id();
+        bob.join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        wait_for(&mut bob_rx, |e| matches!(e, CoreEvent::PeerUp { .. })).await;
+        let room = general(&alice, topic);
+        let bob_space = bob.space(topic).unwrap();
+
+        space.send_chat(&room, "gg?").await.unwrap();
+        let q = msg_id(&mut bob_rx, "gg?").await;
+        bob_space.reply(&room, "gg", q).await.unwrap();
+        let ev = wait_for(
+            &mut alice_rx,
+            |e| matches!(e, CoreEvent::Message { message, .. } if message.text == "gg"),
+        )
+        .await;
+        let CoreEvent::Message { message, .. } = ev else {
+            unreachable!()
+        };
+        let preview = message.reply_to.unwrap();
+        assert_eq!(
+            (preview.id, preview.author, preview.text.as_str()),
+            (q, Some(alice.id()), "gg?")
+        );
+
+        // Both react, bob changes his mind; newest toggle per person wins.
+        bob_space.react(q, "🔥", true).await.unwrap();
+        space.react(q, "🔥", true).await.unwrap();
+        bob_space.react(q, "🔥", false).await.unwrap();
+        bob_space.react(q, "👍", true).await.unwrap();
+        assert!(bob_space.react(q, "two words", true).await.is_err());
+        wait_for(&mut alice_rx, |e| {
+            matches!(e, CoreEvent::ReactionsChanged { reactions, .. }
+                if reactions.len() == 2 && reactions[0].by == vec![alice.id()])
+        })
+        .await;
+        let history = alice.history(topic, &room, 50).unwrap();
+        let original = history.iter().find(|m| m.id == q).unwrap();
+        let summary: Vec<(&str, usize)> = original
+            .reactions
+            .iter()
+            .map(|r| (r.emoji.as_str(), r.by.len()))
+            .collect();
+        assert_eq!(summary, vec![("🔥", 1), ("👍", 1)]);
+        let reply = history.iter().find(|m| m.text == "gg").unwrap();
+        assert_eq!(reply.reply_to.as_ref().unwrap().id, q);
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -34,6 +34,26 @@ pub struct ChatMessage {
     pub file: Option<FileRef>,
     /// The author changed the text after sending.
     pub edited: bool,
+    /// The message this one answers.
+    pub reply_to: Option<ReplyPreview>,
+    /// Emoji reactions, in the order they were first used.
+    pub reactions: Vec<Reaction>,
+}
+
+/// A short look at the message being replied to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReplyPreview {
+    pub id: Ulid,
+    /// `None` when we don't have the original (not synced yet, or deleted).
+    pub author: Option<EndpointId>,
+    pub author_name: Option<String>,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Reaction {
+    pub emoji: String,
+    pub by: Vec<EndpointId>,
 }
 
 /// What an attachment really is, decided from its bytes on the receiving side
@@ -109,6 +129,12 @@ pub enum CoreEvent {
         space: SpaceId,
         id: Ulid,
         text: String,
+    },
+    /// Someone added or removed a reaction on a message.
+    ReactionsChanged {
+        space: SpaceId,
+        id: Ulid,
+        reactions: Vec<Reaction>,
     },
     /// A message was deleted by its author or an admin.
     MessageDeleted {

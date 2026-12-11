@@ -9,7 +9,7 @@ use iroh_gossip::TopicId;
 use rusqlite::{Connection, OptionalExtension, params};
 use ulid::Ulid;
 
-use crate::model::{ChatMessage, Room, SpaceInfo};
+use crate::model::{ChatMessage, Reaction, ReplyPreview, Room, SpaceInfo};
 
 /// A display name someone announced in a space.
 #[derive(Debug, Clone)]
@@ -62,6 +62,15 @@ CREATE TABLE IF NOT EXISTS my_invites (
     sealed  BLOB NOT NULL,
     created INTEGER NOT NULL,
     PRIMARY KEY (topic, invite)
+);
+CREATE TABLE IF NOT EXISTS reactions (
+    topic   BLOB NOT NULL,
+    target  BLOB NOT NULL,
+    author  BLOB NOT NULL,
+    emoji   TEXT NOT NULL,
+    id      BLOB NOT NULL,
+    active  INTEGER NOT NULL,
+    PRIMARY KEY (topic, target, author, emoji)
 );
 CREATE TABLE IF NOT EXISTS peers (
     topic     BLOB NOT NULL,
@@ -180,9 +189,12 @@ impl Store {
             _ => None,
         };
         let target = match content {
-            Content::Edit { target, .. } | Content::Delete { target } => {
-                Some(target.to_bytes().to_vec())
-            }
+            Content::Edit { target, .. }
+            | Content::Delete { target }
+            | Content::React { target, .. }
+            | Content::Reply {
+                reply_to: target, ..
+            } => Some(target.to_bytes().to_vec()),
             _ => None,
         };
         let (kind, room, text) = match content {
@@ -197,6 +209,8 @@ impl Store {
             Content::Relays { .. } => ("relays", None, None),
             Content::Edit { text, .. } => ("edit", None, Some(text.as_str())),
             Content::Delete { .. } => ("delete", None, None),
+            Content::Reply { room, text, .. } => ("chat", Some(room.as_str()), Some(text.as_str())),
+            Content::React { emoji, .. } => ("react", None, Some(emoji.as_str())),
         };
         tx.execute(
             "UPDATE events SET kind = ?3, room = ?4, text = ?5, extra = ?6, target = ?7
@@ -236,11 +250,29 @@ impl Store {
                     )?;
                 }
             }
+            // Each person's newest toggle per emoji wins.
+            Content::React { target, emoji, on } => {
+                tx.execute(
+                    "INSERT INTO reactions (topic, target, author, emoji, id, active)
+                     SELECT ?1, ?2, author, ?3, ?4, ?5 FROM events WHERE topic = ?1 AND id = ?4
+                     ON CONFLICT (topic, target, author, emoji) DO UPDATE
+                       SET id = excluded.id, active = excluded.active
+                       WHERE excluded.id > reactions.id",
+                    params![
+                        topic.as_bytes(),
+                        target.to_bytes(),
+                        emoji,
+                        id.to_bytes(),
+                        *on
+                    ],
+                )?;
+            }
             Content::Chat { .. }
             | Content::Attachment { .. }
             | Content::Relays { .. }
             | Content::Edit { .. }
-            | Content::Delete { .. } => {}
+            | Content::Delete { .. }
+            | Content::Reply { .. } => {}
         }
         tx.commit()?;
         Ok(())
@@ -301,6 +333,68 @@ impl Store {
             )
             .optional()?;
         row.map(|(a, k)| Ok((key_from(&a)?, k))).transpose()
+    }
+
+    /// Active reactions on a message, grouped by emoji in order of first use.
+    pub fn reactions(&self, topic: TopicId, target: Ulid) -> anyhow::Result<Vec<Reaction>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT emoji, author FROM reactions WHERE topic = ?1 AND target = ?2 AND active = 1
+             ORDER BY id",
+        )?;
+        let rows = stmt.query_map(params![topic.as_bytes(), target.to_bytes()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?;
+        let mut out: Vec<Reaction> = Vec::new();
+        for row in rows {
+            let (emoji, author) = row?;
+            let author = key_from(&author)?;
+            match out.iter_mut().find(|r| r.emoji == emoji) {
+                Some(r) => r.by.push(author),
+                None => out.push(Reaction {
+                    emoji,
+                    by: vec![author],
+                }),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The replied-to message's author and (edited) text, unless it's missing or deleted.
+    pub fn reply_preview(&self, topic: TopicId, target: Ulid) -> anyhow::Result<ReplyPreview> {
+        let row: Option<(Vec<u8>, String, Option<String>)> = self
+            .conn()
+            .query_row(
+                "SELECT e.author, e.text, n.name FROM events e
+                 LEFT JOIN names n ON n.topic = e.topic AND n.author = e.author
+                 WHERE e.topic = ?1 AND e.id = ?2 AND e.kind = 'chat'",
+                params![topic.as_bytes(), target.to_bytes()],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let missing = ReplyPreview {
+            id: target,
+            author: None,
+            author_name: None,
+            text: String::new(),
+        };
+        let Some((author, text, name)) = row else {
+            return Ok(missing);
+        };
+        let author = key_from(&author)?;
+        if self.is_deleted(topic, target, author)? {
+            return Ok(missing);
+        }
+        let text = self
+            .latest_edit(topic, target, author)?
+            .map(|(_, t)| t)
+            .unwrap_or(text);
+        Ok(ReplyPreview {
+            id: target,
+            author: Some(author),
+            author_name: name,
+            text: text.chars().take(140).collect(),
+        })
     }
 
     /// Whether a valid delete for message `target` (by `author`) is stored.
@@ -473,7 +567,7 @@ impl Store {
         let mut stmt = conn.prepare(
             // Latest edit by the same author wins; deletes by the author or an
             // admin (marked 'admin' when applied) hide the message.
-            "SELECT e.id, e.author, e.text, n.name, n.hue, e.extra,
+            "SELECT e.id, e.author, e.text, n.name, n.hue, e.extra, e.target,
                     (SELECT x.text FROM events x
                       WHERE x.topic = e.topic AND x.kind = 'edit' AND x.target = e.id
                         AND x.author = e.author
@@ -494,14 +588,25 @@ impl Store {
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, Option<i64>>(4)?,
                 r.get::<_, Option<Vec<u8>>>(5)?,
-                r.get::<_, Option<String>>(6)?,
+                r.get::<_, Option<Vec<u8>>>(6)?,
+                r.get::<_, Option<String>>(7)?,
             ))
         })?;
         let mut out = Vec::new();
+        let rows: Vec<_> = rows.collect::<Result<_, _>>()?;
+        drop(stmt);
+        drop(conn);
         for row in rows {
-            let (id, author, text, author_name, hue, extra, edit) = row?;
+            let (id, author, text, author_name, hue, extra, target, edit) = row;
+            let id = ulid_from(&id)?;
+            let reply_to = match target {
+                Some(t) => Some(self.reply_preview(topic, ulid_from(&t)?)?),
+                None => None,
+            };
             out.push(ChatMessage {
-                id: ulid_from(&id)?,
+                reactions: self.reactions(topic, id)?,
+                reply_to,
+                id,
                 room: room.to_owned(),
                 author: key_from(&author)?,
                 author_name,
