@@ -28,7 +28,7 @@ Private voice + text chat for a small group of friends. Desktop only. No account
 | Invite | `SpaceTicket` (`gbz1…`) | topic + entry peers + relays + invite secret |
 | Room | `rooms/{id}` entry | `text` \| `voice` |
 | Message | `msg/{room}/{ulid}` entry | unique keys, no LWW conflicts |
-| Attachment | iroh-blobs hash | encrypted before hashing |
+| Attachment | `FileRef` in a sealed message; blob fetched over `budz/blob/1` | random key per file, blake3 of the ciphertext, ≤25 MB |
 | Presence / typing / voice roster | sealed gossip payloads | ephemeral, never stored; presence every 20 s, offline after 65 s or on quit |
 
 ### Storage and sync (M1)
@@ -80,8 +80,9 @@ Developed on macOS. Every dependency supports Windows and Linux (X11/Wayland), b
 - [x] **M2** — presence (online/idle/offline heartbeats), typing, join/leave sounds, direct-vs-relay badge with RTT
 - [x] **M3** — voice rooms with AEC/NS/AGC, voice activity or push-to-talk, mute/deafen, voice screen and Audio settings (mesh-ready)
 - [x] **M4** — per-member volume (0–200%) and mute-for-me, from the right-click menu and tile hover, remembered per member; mesh voice
-- [ ] **M5** — attachments, relay TLS + `install.sh`, relay rotation, always-on member
+- [ ] **M5** — ~~hosted relay (relay.budz.win, TLS, default)~~ ✓, ~~attachments~~ ✓, `install.sh` for self-hosting, relay rotation, always-on member
 - [ ] **M6** — SFU mode, Telegram notification bot
+- [ ] **M7** — everyday features: rename yourself / avatar colour or picture, edit and delete messages, replies, reactions and emoji picker, OS notifications and @mention alerts, per-room mute, configurable and background push-to-talk, screen sharing, DMs, search
 
 ## Risks
 

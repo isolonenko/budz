@@ -172,6 +172,18 @@ pub fn open_invite_keys(
     Ok(plain.into_iter().map(|(e, k)| (e, SpaceKey(k))).collect())
 }
 
+/// Encrypts a file for upload: `nonce(24) || aead(bytes)`, no AAD (the key is per file).
+pub fn seal_blob(key: &[u8; KEY_LEN], bytes: &[u8]) -> Vec<u8> {
+    let (nonce, ct) = aead_seal(key, b"budz-blob-v1", bytes);
+    [nonce.as_slice(), &ct].concat()
+}
+
+pub fn open_blob(key: &[u8; KEY_LEN], blob: &[u8]) -> anyhow::Result<Vec<u8>> {
+    ensure!(blob.len() > 24, "attachment too short");
+    let (nonce, ct) = blob.split_at(24);
+    aead_open(key, nonce.try_into()?, b"budz-blob-v1", ct)
+}
+
 /// Key used to encrypt space keys at rest in the local database.
 pub fn local_key(identity: &Identity) -> [u8; KEY_LEN] {
     derive(&identity.secret().to_bytes(), b"local storage")

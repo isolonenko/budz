@@ -8,9 +8,10 @@ use std::{
 
 use anyhow::{Context, anyhow, bail, ensure};
 use budz_proto::{
-    Content, Event, EventBody, JOIN_ALPN, JoinRequest, JoinResponse, Payload, PresenceInfo, Role,
-    RoomKind, SYNC_ALPN, Sealed, Signal, Signed, Status, SyncRequest, SyncResponse, VOICE_ALPN,
-    VoiceHello, VoiceState, WIRE_VERSION, Wire, join_proof_message,
+    BLOB_ALPN, BlobRequest, BlobResponse, Content, Event, EventBody, FileRef, JOIN_ALPN,
+    JoinRequest, JoinResponse, Payload, PresenceInfo, Role, RoomKind, SYNC_ALPN, Sealed, Signal,
+    Signed, Status, SyncRequest, SyncResponse, VOICE_ALPN, VoiceHello, VoiceState, WIRE_VERSION,
+    Wire, join_proof_message,
 };
 use futures_lite::StreamExt;
 use iroh::{
@@ -47,6 +48,9 @@ const TICK: Duration = Duration::from_secs(5);
 const ANNOUNCE_EVERY: u32 = 4;
 /// Someone silent this long is shown offline.
 const PRESENCE_TIMEOUT: Duration = Duration::from_secs(65);
+
+/// Largest attachment we send or accept.
+pub const MAX_FILE_BYTES: u64 = 25 * 1024 * 1024;
 
 /// The database file inside the profile directory.
 pub(crate) const DB_FILE: &str = "budz-v3.db";
@@ -88,6 +92,8 @@ struct Inner {
     events: mpsc::Sender<CoreEvent>,
     spaces: Mutex<HashMap<SpaceId, Space>>,
     rt: Mutex<HashMap<SpaceId, SpaceRt>>,
+    /// Encrypted attachment blobs (`blobs/`) and decrypted copies for display (`files/`).
+    files_dir: PathBuf,
     /// Newest event timestamp seen per space (hybrid logical clock).
     clock: Mutex<HashMap<SpaceId, u64>>,
     /// Our own status, announced in heartbeats.
@@ -192,6 +198,9 @@ impl Node {
             spaces: Mutex::new(HashMap::new()),
             rt: Mutex::new(HashMap::new()),
             clock: Mutex::new(HashMap::new()),
+            files_dir: cfg.data_dir.clone().unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("budz-{}", rand::random::<u64>()))
+            }),
             status: Mutex::new(Status::Online),
             this: std::sync::OnceLock::new(),
             voice: Mutex::new(None),
@@ -220,6 +229,13 @@ impl Node {
                 },
             )
             .accept(JOIN_ALPN, JoinHandler(inner.clone()))
+            .accept(
+                BLOB_ALPN,
+                Gated {
+                    inner: inner.clone(),
+                    handler: BlobHandler(inner.clone()),
+                },
+            )
             .accept(
                 VOICE_ALPN,
                 Gated {
@@ -420,6 +436,17 @@ impl Node {
     pub async fn set_idle(&self, idle: bool) {
         *self.inner.status.lock().unwrap() = if idle { Status::Idle } else { Status::Online };
         self.inner.announce_all().await;
+    }
+
+    /// A decrypted local copy of an attachment, fetching it from the author or
+    /// other members if we don't have the blob yet.
+    pub async fn open_file(
+        &self,
+        space: SpaceId,
+        file: &FileRef,
+        author: EndpointId,
+    ) -> anyhow::Result<PathBuf> {
+        self.inner.open_file(space, file, author).await
     }
 
     /// Everything needed to restore this identity and its spaces elsewhere.
@@ -1138,6 +1165,26 @@ impl Inner {
                         author_name: member.as_ref().map(|m| m.name.clone()),
                         author_hue: member.and_then(|m| m.hue),
                         text,
+                        file: None,
+                    },
+                }
+            }
+            Content::Attachment {
+                room,
+                caption,
+                file,
+            } => {
+                let member = self.store.member(topic, author)?;
+                CoreEvent::Message {
+                    space: topic,
+                    message: ChatMessage {
+                        id,
+                        room,
+                        author,
+                        author_name: member.as_ref().map(|m| m.name.clone()),
+                        author_hue: member.and_then(|m| m.hue),
+                        text: caption,
+                        file: Some(file),
                     },
                 }
             }
@@ -1445,6 +1492,45 @@ impl Space {
         .await
     }
 
+    /// Encrypts a file, keeps the blob for others to fetch, and posts it.
+    pub async fn send_file(
+        &self,
+        room: &str,
+        path: &std::path::Path,
+        caption: &str,
+    ) -> anyhow::Result<Ulid> {
+        let size = std::fs::metadata(path)?.len();
+        ensure!(
+            size <= MAX_FILE_BYTES,
+            "files are limited to {} MB",
+            MAX_FILE_BYTES >> 20
+        );
+        let bytes = tokio::fs::read(path).await?;
+        let key: [u8; 32] = rand::random();
+        let blob = crypto::seal_blob(&key, &bytes);
+        let hash = *blake3::hash(&blob).as_bytes();
+        self.inner.save_blob(&hash, &blob).await?;
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "file".into());
+        let file = FileRef {
+            mime: mime_for(&name).into(),
+            name,
+            size,
+            hash,
+            key,
+        };
+        // Our own copy is the plaintext we just read; cache it for display.
+        self.inner.cache_file(&file, &bytes).await?;
+        self.publish_content(Content::Attachment {
+            room: room.to_owned(),
+            caption: caption.to_owned(),
+            file,
+        })
+        .await
+    }
+
     pub async fn create_room(&self, name: &str, kind: RoomKind) -> anyhow::Result<String> {
         let room = Ulid::generate().to_string().to_lowercase();
         self.publish_content(Content::CreateRoom {
@@ -1748,6 +1834,189 @@ impl ProtocolHandler for JoinHandler {
             Err(e) => JoinResponse::Rejected {
                 reason: format!("bad request: {e}"),
             },
+        };
+        send.write_all(&response.encode())
+            .await
+            .map_err(accept_err)?;
+        send.finish()?;
+        connection.closed().await;
+        Ok(())
+    }
+}
+
+// ── attachments ──────────────────────────────────────────────
+
+fn mime_for(name: &str) -> &'static str {
+    match name
+        .rsplit('.')
+        .next()
+        .map(str::to_ascii_lowercase)
+        .as_deref()
+    {
+        Some("png") => "image/png",
+        Some("jpg" | "jpeg") => "image/jpeg",
+        Some("gif") => "image/gif",
+        Some("webp") => "image/webp",
+        Some("txt" | "md" | "log") => "text/plain",
+        Some("pdf") => "application/pdf",
+        Some("zip") => "application/zip",
+        _ => "application/octet-stream",
+    }
+}
+
+/// A file name safe to write: no path separators or leading dots.
+fn safe_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || " ._-()".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let cleaned = cleaned.trim_start_matches('.').trim();
+    if cleaned.is_empty() {
+        "file".into()
+    } else {
+        cleaned.chars().take(120).collect()
+    }
+}
+
+impl Inner {
+    fn blob_path(&self, hash: &[u8; 32]) -> PathBuf {
+        self.files_dir
+            .join("blobs")
+            .join(crate::update::to_hex(hash))
+    }
+
+    fn cache_path(&self, file: &FileRef) -> PathBuf {
+        self.files_dir
+            .join("files")
+            .join(&crate::update::to_hex(&file.hash)[..16])
+            .join(safe_name(&file.name))
+    }
+
+    async fn save_blob(&self, hash: &[u8; 32], blob: &[u8]) -> anyhow::Result<()> {
+        let path = self.blob_path(hash);
+        tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+        tokio::fs::write(path, blob).await?;
+        Ok(())
+    }
+
+    async fn cache_file(&self, file: &FileRef, plain: &[u8]) -> anyhow::Result<PathBuf> {
+        let path = self.cache_path(file);
+        tokio::fs::create_dir_all(path.parent().unwrap()).await?;
+        tokio::fs::write(&path, plain).await?;
+        Ok(path)
+    }
+
+    async fn open_file(
+        &self,
+        space: SpaceId,
+        file: &FileRef,
+        author: EndpointId,
+    ) -> anyhow::Result<PathBuf> {
+        let cached = self.cache_path(file);
+        if cached.exists() {
+            return Ok(cached);
+        }
+        let blob = match tokio::fs::read(self.blob_path(&file.hash)).await {
+            Ok(b) => b,
+            Err(_) => {
+                let blob = self.fetch_blob(space, &file.hash, author).await?;
+                self.save_blob(&file.hash, &blob).await?;
+                blob
+            }
+        };
+        let plain = crypto::open_blob(&file.key, &blob)?;
+        self.cache_file(file, &plain).await
+    }
+
+    /// Asks the author first, then other recently seen members.
+    async fn fetch_blob(
+        &self,
+        space: SpaceId,
+        hash: &[u8; 32],
+        author: EndpointId,
+    ) -> anyhow::Result<Vec<u8>> {
+        let mut peers = vec![author];
+        for p in self.store.recent_peers(space, 8)? {
+            if !peers.contains(&p) && p != self.me() {
+                peers.push(p);
+            }
+        }
+        let mut last = anyhow!("nobody who has this file is online");
+        for peer in peers {
+            match self.request_blob(peer, space, hash).await {
+                Ok(Some(blob)) if blake3::hash(&blob).as_bytes() == hash => return Ok(blob),
+                Ok(Some(_)) => last = anyhow!("{} sent a corrupted file", peer.fmt_short()),
+                Ok(None) => {}
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    async fn request_blob(
+        &self,
+        peer: EndpointId,
+        space: SpaceId,
+        hash: &[u8; 32],
+    ) -> anyhow::Result<Option<Vec<u8>>> {
+        let conn = self
+            .endpoint
+            .connect(EndpointAddr::new(peer), BLOB_ALPN)
+            .await?;
+        let (mut send, mut recv) = conn.open_bi().await?;
+        send.write_all(
+            &BlobRequest {
+                topic: *space.as_bytes(),
+                hash: *hash,
+            }
+            .encode(),
+        )
+        .await?;
+        send.finish()?;
+        let response =
+            BlobResponse::decode(&recv.read_to_end(MAX_FILE_BYTES as usize + 1024).await?)?;
+        conn.close(0u32.into(), b"done");
+        Ok(match response {
+            BlobResponse::Found(b) => Some(b),
+            BlobResponse::Missing => None,
+        })
+    }
+}
+
+/// Serves encrypted attachment blobs to members of the space they're asked for.
+struct BlobHandler(Arc<Inner>);
+
+impl std::fmt::Debug for BlobHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BlobHandler")
+    }
+}
+
+impl ProtocolHandler for BlobHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let remote = connection.remote_id();
+        let (mut send, mut recv) = connection.accept_bi().await?;
+        let request = BlobRequest::decode(&recv.read_to_end(1024).await.map_err(accept_err)?)
+            .map_err(accept_err)?;
+        let member = self
+            .0
+            .rt
+            .lock()
+            .unwrap()
+            .get(&TopicId::from_bytes(request.topic))
+            .is_some_and(|rt| rt.membership.is_active(&remote));
+        if !member {
+            return Err(accept_err("blob requested by a non-member"));
+        }
+        let response = match tokio::fs::read(self.0.blob_path(&request.hash)).await {
+            Ok(blob) => BlobResponse::Found(blob),
+            Err(_) => BlobResponse::Missing,
         };
         send.write_all(&response.encode())
             .await
@@ -2296,6 +2565,45 @@ mod tests {
         let a = alice.inner.next_id(topic);
         let b = alice.inner.next_id(topic);
         assert!(b > a);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn attachments_are_encrypted_fetched_and_decrypted() {
+        let (alice, _a) = node("alice").await;
+        let (bob, mut bob_rx) = node("bob").await;
+        let space = alice.create_space("s").await.unwrap();
+        let topic = space.id();
+        bob.join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        wait_for(&mut bob_rx, |e| matches!(e, CoreEvent::PeerUp { .. })).await;
+        let room = general(&alice, topic);
+
+        let original: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
+        let path = std::env::temp_dir().join(format!("budz-att-{}.png", rand::random::<u64>()));
+        std::fs::write(&path, &original).unwrap();
+        space.send_file(&room, &path, "screenshot").await.unwrap();
+
+        let ev = wait_for(
+            &mut bob_rx,
+            |e| matches!(e, CoreEvent::Message { message, .. } if message.file.is_some()),
+        )
+        .await;
+        let CoreEvent::Message { message, .. } = ev else {
+            unreachable!()
+        };
+        let file = message.file.unwrap();
+        assert_eq!(
+            (file.mime.as_str(), message.text.as_str()),
+            ("image/png", "screenshot")
+        );
+        // The blob on alice's disk is ciphertext, not the original.
+        let blob = std::fs::read(alice.inner.blob_path(&file.hash)).unwrap();
+        assert!(blob.windows(64).all(|w| w != &original[..64]));
+
+        let local = bob.open_file(topic, &file, alice.id()).await.unwrap();
+        assert_eq!(std::fs::read(&local).unwrap(), original);
+        std::fs::remove_file(path).ok();
     }
 
     #[tokio::test(flavor = "multi_thread")]

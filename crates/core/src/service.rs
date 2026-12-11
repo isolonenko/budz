@@ -66,6 +66,20 @@ pub enum Command {
         echo_cancellation: bool,
         noise_suppression: bool,
     },
+    SendFile {
+        space: SpaceId,
+        room: String,
+        path: std::path::PathBuf,
+        caption: String,
+    },
+    /// Get a local copy of an attachment (fetching it if needed).
+    OpenFile {
+        space: SpaceId,
+        file: crate::FileRef,
+        author: crate::EndpointId,
+        /// Open it with the system's default app once ready.
+        reveal: bool,
+    },
     /// Relay list edits from Settings; applied immediately.
     AddRelay(crate::RelayUrl),
     RemoveRelay(crate::RelayUrl),
@@ -106,6 +120,15 @@ pub enum ServiceEvent {
     Backup {
         text: String,
         spaces: usize,
+    },
+    FileReady {
+        hash: [u8; 32],
+        path: std::path::PathBuf,
+        reveal: bool,
+    },
+    FileFailed {
+        hash: [u8; 32],
+        error: String,
     },
     Core(CoreEvent),
     /// A command failed; the service keeps running.
@@ -265,6 +288,29 @@ async fn handle(
             noise_suppression,
         } => node.set_audio_processing(echo_cancellation, noise_suppression),
         Command::PeerMix { peer, gain, muted } => node.set_peer_mix(peer, gain, muted),
+        Command::SendFile {
+            space: id,
+            room,
+            path,
+            caption,
+        } => {
+            space(node, id)?.send_file(&room, &path, &caption).await?;
+        }
+        Command::OpenFile {
+            space,
+            file,
+            author,
+            reveal,
+        } => {
+            let hash = file.hash;
+            let _ = out.send(match node.open_file(space, &file, author).await {
+                Ok(path) => ServiceEvent::FileReady { hash, path, reveal },
+                Err(e) => ServiceEvent::FileFailed {
+                    hash,
+                    error: format!("{e:#}"),
+                },
+            });
+        }
         Command::AddRelay(url) => node.add_relay(&url).await,
         Command::RemoveRelay(url) => node.remove_relay(&url).await?,
         Command::Backup => {

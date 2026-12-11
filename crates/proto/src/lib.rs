@@ -15,6 +15,8 @@ pub const WIRE_VERSION: u8 = 3;
 pub const SYNC_ALPN: &[u8] = b"budz/sync/2";
 /// ALPN for redeeming an invite. The only protocol non-members may speak.
 pub const JOIN_ALPN: &[u8] = b"budz/join/1";
+/// ALPN for fetching an encrypted attachment by hash from a member.
+pub const BLOB_ALPN: &[u8] = b"budz/blob/1";
 /// ALPN for voice: a [`VoiceHello`] on a stream, then Opus in QUIC datagrams.
 pub const VOICE_ALPN: &[u8] = b"budz/voice/1";
 
@@ -100,6 +102,35 @@ pub enum Content {
     SpaceName {
         name: String,
     },
+    /// A file. Its bytes travel separately, encrypted with `file.key`.
+    Attachment {
+        room: String,
+        caption: String,
+        file: FileRef,
+    },
+}
+
+/// Points at an encrypted blob: fetch it by `hash` (blake3 of the ciphertext),
+/// decrypt with `key`. Only members who can read the message learn the key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileRef {
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub hash: [u8; 32],
+    pub key: [u8; 32],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BlobRequest {
+    pub topic: [u8; 32],
+    pub hash: [u8; 32],
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum BlobResponse {
+    Found(Vec<u8>),
+    Missing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +252,9 @@ impl Wire for Content {}
 impl Wire for PresenceInfo {}
 impl Wire for Signal {}
 impl Wire for VoiceHello {}
+impl Wire for FileRef {}
+impl Wire for BlobRequest {}
+impl Wire for BlobResponse {}
 impl Wire for SyncRequest {}
 impl Wire for SyncResponse {}
 impl Wire for JoinRequest {}

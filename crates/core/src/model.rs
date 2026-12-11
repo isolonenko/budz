@@ -1,6 +1,6 @@
 //! Plain data handed to the UI.
 
-pub use budz_proto::{Role, RoomKind, Status, VoiceState};
+pub use budz_proto::{FileRef, Role, RoomKind, Status, VoiceState};
 use iroh::{EndpointId, RelayUrl};
 use iroh_gossip::TopicId;
 use ulid::Ulid;
@@ -30,6 +30,8 @@ pub struct ChatMessage {
     pub author_name: Option<String>,
     pub author_hue: Option<u16>,
     pub text: String,
+    /// An attached file (the text is its caption).
+    pub file: Option<FileRef>,
 }
 
 /// An active member of a space.

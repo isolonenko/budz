@@ -99,6 +99,8 @@ async fn main() -> anyhow::Result<()> {
                     }
                     ServiceEvent::Ticket { ticket, .. } => println!("> invite: {ticket}"),
                     ServiceEvent::Backup { spaces, .. } => println!("> backup created ({spaces} spaces)"),
+                    ServiceEvent::FileReady { path, .. } => println!("> file ready: {}", path.display()),
+                    ServiceEvent::FileFailed { error, .. } => println!("> file failed: {error}"),
                     ServiceEvent::History { messages, .. } => {
                         for m in messages {
                             let who = m.author_name.unwrap_or_else(|| m.author.fmt_short().to_string());
@@ -132,6 +134,12 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                     Some(_) if text == "/leave" => svc.send(Command::LeaveVoice),
+                    Some((space, room)) if text.starts_with("/file ") => svc.send(Command::SendFile {
+                        space: *space,
+                        room: room.clone(),
+                        path: text["/file ".len()..].trim().into(),
+                        caption: String::new(),
+                    }),
                     Some((space, room)) if !text.is_empty() => svc.send(Command::SendChat {
                         space: *space,
                         room: room.clone(),

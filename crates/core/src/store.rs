@@ -93,6 +93,8 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         // Databases created before avatar hues existed lack the column.
         let _ = conn.execute("ALTER TABLE names ADD COLUMN hue INTEGER", []);
+        // Attachment metadata (postcard FileRef) for chat rows.
+        let _ = conn.execute("ALTER TABLE events ADD COLUMN extra BLOB", []);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -167,16 +169,23 @@ impl Store {
     pub fn set_content(&self, topic: TopicId, id: Ulid, content: &Content) -> anyhow::Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let extra = match content {
+            Content::Attachment { file, .. } => Some(budz_proto::Wire::encode(file)),
+            _ => None,
+        };
         let (kind, room, text) = match content {
             Content::Chat { room, text } => ("chat", Some(room.as_str()), Some(text.as_str())),
+            Content::Attachment { room, caption, .. } => {
+                ("chat", Some(room.as_str()), Some(caption.as_str()))
+            }
             Content::CreateRoom { room, name, .. } => {
                 ("create_room", Some(room.as_str()), Some(name.as_str()))
             }
             Content::SpaceName { name } => ("space_name", None, Some(name.as_str())),
         };
         tx.execute(
-            "UPDATE events SET kind = ?3, room = ?4, text = ?5 WHERE topic = ?1 AND id = ?2",
-            params![topic.as_bytes(), id.to_bytes(), kind, room, text],
+            "UPDATE events SET kind = ?3, room = ?4, text = ?5, extra = ?6 WHERE topic = ?1 AND id = ?2",
+            params![topic.as_bytes(), id.to_bytes(), kind, room, text, extra],
         )?;
         match content {
             // First creation wins; later duplicates of the same room id are ignored.
@@ -203,7 +212,7 @@ impl Store {
                     )?;
                 }
             }
-            Content::Chat { .. } => {}
+            Content::Chat { .. } | Content::Attachment { .. } => {}
         }
         tx.commit()?;
         Ok(())
@@ -334,7 +343,7 @@ impl Store {
     ) -> anyhow::Result<Vec<ChatMessage>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT e.id, e.author, e.text, n.name, n.hue FROM events e
+            "SELECT e.id, e.author, e.text, n.name, n.hue, e.extra FROM events e
              LEFT JOIN names n ON n.topic = e.topic AND n.author = e.author
              WHERE e.topic = ?1 AND e.room = ?2 AND e.kind = 'chat'
              ORDER BY e.id DESC LIMIT ?3",
@@ -346,11 +355,12 @@ impl Store {
                 r.get::<_, String>(2)?,
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, Option<i64>>(4)?,
+                r.get::<_, Option<Vec<u8>>>(5)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, author, text, author_name, hue) = row?;
+            let (id, author, text, author_name, hue, extra) = row?;
             out.push(ChatMessage {
                 id: ulid_from(&id)?,
                 room: room.to_owned(),
@@ -358,6 +368,8 @@ impl Store {
                 author_name,
                 author_hue: hue.map(|h| h as u16),
                 text,
+                file: extra
+                    .and_then(|b| <budz_proto::FileRef as budz_proto::Wire>::decode(&b).ok()),
             });
         }
         out.reverse();

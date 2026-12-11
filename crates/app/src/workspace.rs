@@ -34,6 +34,8 @@ use crate::{
 
 #[path = "backup_ui.rs"]
 mod backup_ui;
+#[path = "files_ui.rs"]
+mod files_ui;
 #[path = "voice_ui.rs"]
 mod voice_ui;
 
@@ -179,6 +181,10 @@ pub struct Workspace {
     input_speech: bool,
     /// Last backup code produced this session (shown masked).
     backup_text: Option<String>,
+    /// Attachment previews and downloads, by blob hash.
+    files: HashMap<[u8; 32], files_ui::FileState>,
+    /// Set after attaching so the caption text is cleared on the next frame.
+    clear_composer: bool,
     backup_revealed: bool,
     /// A newer, signature-verified release.
     update: Option<budz_core::update::Manifest>,
@@ -369,6 +375,8 @@ impl Workspace {
             update: None,
             peer_mix,
             backup_text: None,
+            files: HashMap::new(),
+            clear_composer: false,
             mic_test: None,
             mic_test_starting: false,
             input_speech: false,
@@ -767,11 +775,16 @@ impl Workspace {
                 messages,
             } => {
                 if self.active_space == Some(space) && self.active_room.as_ref() == Some(&room) {
+                    self.request_previews(space, &messages);
                     self.messages = messages;
                     self.list.reset(self.messages.len());
                 }
             }
             ServiceEvent::Backup { text, spaces } => self.on_backup(text, spaces, cx),
+            ServiceEvent::FileReady { hash, path, reveal } => {
+                self.on_file_ready(hash, path, reveal, cx)
+            }
+            ServiceEvent::FileFailed { hash, error } => self.on_file_failed(hash, error, cx),
             ServiceEvent::Ticket { space, ticket } => {
                 if let Some(inv) = &mut self.invite
                     && inv.space == space
@@ -812,6 +825,7 @@ impl Workspace {
                 let viewing = self.active_space == Some(space)
                     && self.active_room.as_ref() == Some(&message.room);
                 if viewing {
+                    self.request_previews(space, std::slice::from_ref(&message));
                     let at = self.messages.partition_point(|m| m.id < message.id);
                     if self.messages.get(at).is_none_or(|m| m.id != message.id) {
                         self.messages.insert(at, message);
@@ -1610,7 +1624,10 @@ impl Workspace {
                     t.border
                 })
                 .bg(t.bg3)
-                .child(icon_button(t, "attach", "plus", 30., IconState::Normal))
+                .child(
+                    icon_button(t, "attach", "plus", 30., IconState::Normal)
+                        .on_click(cx.listener(|this, _, _, cx| this.attach_file(cx))),
+                )
                 .child(
                     div()
                         .flex_1()
@@ -1742,7 +1759,14 @@ impl Workspace {
         let compact = self.prefs.density == Density::Compact;
         let mention = self.mentions_me(&msg.text);
 
-        let body = message_body(&t, &msg.text);
+        let attachment = self.render_attachment(&t, msg, cx);
+        let body = div()
+            .flex()
+            .flex_col()
+            .when(!msg.text.is_empty() || attachment.is_none(), |d| {
+                d.child(message_body(&t, &msg.text))
+            })
+            .children(attachment);
         let time = format_time(msg.id.timestamp_ms());
         let (soft_hover, row_bg) = (
             t.bg_hover_soft,
@@ -2947,6 +2971,9 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.clear_composer) {
+            self.composer.update(cx, |i, cx| i.reset(window, cx));
+        }
         let t = cx.theme().clone();
         let onboarding = matches!(self.overlay, Overlay::Onboarding(..));
 
