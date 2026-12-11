@@ -18,13 +18,22 @@ pub fn play(sound: Sound) {
         std::thread::Builder::new()
             .name("budz-sounds".into())
             .spawn(move || {
-                let sink = match rodio::DeviceSinkBuilder::open_default_sink() {
+                // Let the device pick its buffer size: rodio's fixed ~50 ms request
+                // (2048 frames) is rejected by many Bluetooth headsets (max 1024).
+                let sink = rodio::DeviceSinkBuilder::from_default_device()
+                    .and_then(|b| {
+                        b.with_buffer_size(rodio::cpal::BufferSize::Default)
+                            .open_stream()
+                    })
+                    .or_else(|_| rodio::DeviceSinkBuilder::open_default_sink());
+                let mut sink = match sink {
                     Ok(sink) => sink,
                     Err(e) => {
                         eprintln!("budz: no audio output ({e}); sounds disabled");
                         return;
                     }
                 };
+                sink.log_on_drop(false);
                 for sound in rx {
                     let path = match sound {
                         Sound::Join => "sounds/join.mp3",
