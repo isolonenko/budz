@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=GameBudz
+Comment=Voice and chat for friends who game
+Exec=gamebudz
+Icon=gamebudz
+Categories=Network;Chat;AudioVideo;
+Terminal=false

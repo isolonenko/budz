@@ -166,6 +166,8 @@ pub struct Workspace {
     transmitting: bool,
     input_db: f32,
     ptt_down: bool,
+    /// A newer, signature-verified release.
+    update: Option<budz_core::update::Manifest>,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -248,6 +250,36 @@ impl Workspace {
         })
         .detach();
 
+        // Update check: at startup, then every 6 hours. Silent on failure.
+        if std::env::var_os("BUDZ_NO_UPDATE_CHECK").is_none() {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let result = cx
+                        .background_executor()
+                        .spawn(async { budz_core::update::check(env!("CARGO_PKG_VERSION")) })
+                        .await;
+                    match result {
+                        Ok(found) => {
+                            if this
+                                .update(cx, |this, cx| {
+                                    this.update = found;
+                                    cx.notify();
+                                })
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                        Err(e) => eprintln!("budz: update check: {e:#}"),
+                    }
+                    cx.background_executor()
+                        .timer(Duration::from_secs(6 * 3600))
+                        .await;
+                }
+            })
+            .detach();
+        }
+
         cx.spawn_in(window, async move |this, cx| {
             while let Some(ev) = events.recv().await {
                 if this
@@ -297,6 +329,7 @@ impl Workspace {
             transmitting: false,
             input_db: -90.,
             ptt_down: false,
+            update: None,
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -799,17 +832,20 @@ impl Workspace {
             .flex()
             .items_center()
             .gap(px(8.))
-            .pl(px(76.)) // native traffic lights
+            // macOS draws traffic lights over our titlebar; elsewhere the OS draws its own bar.
+            .pl(px(if cfg!(target_os = "macos") { 76. } else { 12. }))
             .pr(px(12.))
             .bg(t.bg0)
             .border_b_1()
             .border_color(t.border)
-            .on_mouse_down(MouseButton::Left, |ev, window, _| {
-                if ev.click_count == 2 {
-                    window.titlebar_double_click();
-                } else {
-                    window.start_window_move();
-                }
+            .when(cfg!(target_os = "macos"), |d| {
+                d.on_mouse_down(MouseButton::Left, |ev, window, _| {
+                    if ev.click_count == 2 {
+                        window.titlebar_double_click();
+                    } else {
+                        window.start_window_move();
+                    }
+                })
             })
             .when(onboarding, |d| d.child(logo(18.)))
             .child(
@@ -821,6 +857,27 @@ impl Workspace {
                     .text_color(t.text3)
                     .child(title),
             )
+            .when_some(self.update.as_ref().filter(|_| !onboarding), |d, m| {
+                let (bg, fg) = (t.accent_soft, t.accent_text);
+                d.child(
+                    div()
+                        .id("update-pill")
+                        .h(px(20.))
+                        .px(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.))
+                        .rounded(px(10.))
+                        .bg(bg)
+                        .text_color(fg)
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .cursor_pointer()
+                        .child(icon("arrow-up", 12., fg))
+                        .child(format!("Update {}", m.version))
+                        .on_click(|_, _, cx| cx.open_url(download_url())),
+                )
+            })
             .when(!onboarding, |d| d.child(self.render_badge(t)))
     }
 
@@ -2203,7 +2260,14 @@ impl Workspace {
                     .text_size(px(10.))
                     .line_height(px(16.))
                     .text_color(t.text3)
-                    .child(format!("GameBudz {}", env!("CARGO_PKG_VERSION")))
+                    .child(match &self.update {
+                        Some(m) => format!(
+                            "GameBudz {} · {} available",
+                            env!("CARGO_PKG_VERSION"),
+                            m.version
+                        ),
+                        None => format!("GameBudz {}", env!("CARGO_PKG_VERSION")),
+                    })
                     .child(format!(
                         "node {}",
                         self.me.as_ref().map(short_id).unwrap_or_default()
@@ -2754,6 +2818,17 @@ pub fn apply_theme(prefs: &Prefs, window: &Window, cx: &mut gpui::App) {
     };
     cx.set_global(Theme::new(dark, prefs.accent));
     cx.refresh_windows();
+}
+
+/// Where "Update" sends you for this platform.
+fn download_url() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "https://budz.win/download/macos"
+    } else if cfg!(target_os = "windows") {
+        "https://budz.win/download/windows"
+    } else {
+        "https://budz.win/download/linux-appimage"
+    }
 }
 
 fn shadow(t: &Theme) -> gpui::BoxShadow {

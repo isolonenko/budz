@@ -1,3 +1,6 @@
+// No console window for the GUI on Windows.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod assets;
 mod components;
 mod input;
@@ -134,7 +137,7 @@ fn welcome_titlebar(t: &Theme) -> impl IntoElement {
         .flex()
         .items_center()
         .gap(px(8.))
-        .pl(px(76.))
+        .pl(px(if cfg!(target_os = "macos") { 76. } else { 12. }))
         .pr(px(12.))
         .bg(t.bg0)
         .border_b_1()

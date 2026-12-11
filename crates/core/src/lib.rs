@@ -11,6 +11,7 @@ mod node;
 pub mod service;
 mod store;
 mod ticket;
+pub mod update;
 
 pub use budz_voice::{InputMode, default_devices};
 pub use identity::{Identity, Profile};
