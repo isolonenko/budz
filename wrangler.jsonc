@@ -1,0 +1,12 @@
+// budz.win: the static site in site/, served as Worker static assets.
+// Deploy: npx wrangler deploy
+{
+  "name": "budz",
+  "compatibility_date": "2026-12-08",
+  "assets": {
+    "directory": "./site",
+    "not_found_handling": "404-page"
+  },
+  "routes": [{ "pattern": "budz.win", "custom_domain": true }],
+  "observability": { "enabled": true }
+}

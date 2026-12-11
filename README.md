@@ -45,6 +45,11 @@ curl -fsSL https://budz.win/install.sh | sudo bash -s -- --member gbz1… "Budz"
 It's a full member and can read the space, so treat the server like one of
 your devices. Locally: `cargo run -p budz-member -- --dir /tmp/keeper join <ticket>`.
 
+## Website
+
+`site/` is budz.win, served as Cloudflare Worker static assets (`wrangler.jsonc`).
+Deploy with `npx wrangler deploy` (after `npx wrangler login`).
+
 ## Terminal client
 
 ```sh
