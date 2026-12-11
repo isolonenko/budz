@@ -8,7 +8,7 @@
 use std::{collections::BTreeMap, fs};
 
 use anyhow::{Context, bail};
-use budz_core::update::{Asset, Manifest, hex, to_hex, verify};
+use budz_update::{Asset, Manifest, hex, to_hex, verify};
 use ed25519_dalek::{Signer, SigningKey};
 
 /// Platform key → release asset file name (must match site/_redirects).

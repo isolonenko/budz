@@ -1,0 +1,14 @@
+[package]
+name = "budz-update"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+# Signed update manifests. Kept free of networking/audio deps so the release
+# tool builds anywhere quickly.
+[dependencies]
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+ed25519-dalek.workspace = true
+ureq.workspace = true

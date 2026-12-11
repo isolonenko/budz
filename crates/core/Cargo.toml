@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 budz-proto = { path = "../proto" }
 budz-voice = { path = "../voice" }
+budz-update = { path = "../update" }
 iroh.workspace = true
 iroh-gossip.workspace = true
 tokio.workspace = true
