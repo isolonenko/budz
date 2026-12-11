@@ -62,7 +62,8 @@ install_member() {
   say "Downloading budz-member"
   local tmp
   tmp=$(mktemp -d)
-  trap 'rm -rf "$tmp"' EXIT
+  # Expanded now: the trap runs after this function's locals are gone.
+  trap "rm -rf '$tmp'" EXIT
   curl -fsSL --proto '=https' -o "$tmp/member.tar.gz" https://budz.win/download/member-linux
   tar -xzf "$tmp/member.tar.gz" -C "$tmp"
   install -m 0755 "$tmp/budz-member" /usr/local/bin/budz-member
