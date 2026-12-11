@@ -340,6 +340,43 @@ impl Node {
         self.inner.spaces.lock().unwrap().get(&id).cloned()
     }
 
+    /// Local full-text search over messages we can read, newest first.
+    pub fn search(
+        &self,
+        space: Option<SpaceId>,
+        query: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<(SpaceId, ChatMessage)>> {
+        let query = query.trim();
+        if query.chars().count() < 2 {
+            return Ok(vec![]);
+        }
+        let mut out = Vec::new();
+        for (topic, id, room, _) in self.inner.store.search(space, query, limit)? {
+            // Reuse history's filtering and decoration for the one message.
+            let found = self
+                .history_around(topic, &room, id, 0)?
+                .into_iter()
+                .find(|m| m.id == id);
+            if let Some(m) = found {
+                out.push((topic, m));
+            }
+        }
+        Ok(out)
+    }
+
+    /// History of a room reaching back to `id`, plus `before` older messages.
+    pub fn history_around(
+        &self,
+        space: SpaceId,
+        room: &str,
+        id: Ulid,
+        before: usize,
+    ) -> anyhow::Result<Vec<ChatMessage>> {
+        let n = self.inner.store.count_since(space, room, id)?;
+        self.history(space, room, (n + before).min(20_000))
+    }
+
     /// Re-joins every stored space, dialing the peers seen most recently.
     pub async fn resume(&self) -> anyhow::Result<Vec<Space>> {
         let mut out = Vec::new();
@@ -650,7 +687,7 @@ impl Node {
         let wrapped = crypto::wrap_bytes(
             &kem_pk,
             ticket.to_string().as_bytes(),
-            &dm_aad(via.as_bytes(), peer.as_bytes()),
+            &dm_aad(via.as_bytes(), self.id().as_bytes(), peer.as_bytes()),
         )?;
         let via_space = self.space(via).context("unknown space")?;
         via_space
@@ -679,6 +716,25 @@ impl Node {
             return Ok(None);
         }
         let space = self.join_space(&ticket).await?;
+        // A DM must be the inviter's own space with just the two of us in it.
+        let me = self.id();
+        let genuine = self
+            .inner
+            .rt
+            .lock()
+            .unwrap()
+            .get(&space.id())
+            .is_some_and(|rt| {
+                rt.membership.owner == Some(from)
+                    && rt
+                        .membership
+                        .active_members()
+                        .all(|(id, _)| *id == from || *id == me)
+            });
+        if !genuine {
+            let _ = space.remove_member(me).await;
+            anyhow::bail!("that direct message invite wasn't genuine");
+        }
         self.inner.store.set_dm(space.id(), from)?;
         Ok(Some(space.id()))
     }
@@ -1351,7 +1407,7 @@ impl Inner {
                 if now_ms().saturating_sub(id.timestamp_ms()) > INVITE_TTL.as_millis() as u64 {
                     return Ok(());
                 }
-                let aad = dm_aad(topic.as_bytes(), &to);
+                let aad = dm_aad(topic.as_bytes(), author.as_bytes(), &to);
                 let Ok(plain) = self.kem.unwrap_bytes(&wrapped, &aad) else {
                     return Ok(());
                 };
@@ -2231,8 +2287,10 @@ fn mime_for(name: &str) -> &'static str {
     }
 }
 
-fn dm_aad(via: &[u8; 32], to: &[u8; 32]) -> Vec<u8> {
-    [b"budz-dm-v1".as_slice(), via, to].concat()
+/// Binds a DM invite to the space it travels in, its sender and recipient, so
+/// a member can't repost someone else's invite as their own.
+fn dm_aad(via: &[u8; 32], from: &[u8; 32], to: &[u8; 32]) -> Vec<u8> {
+    [b"budz-dm-v2".as_slice(), via, from, to].concat()
 }
 
 /// Rejects content no honest client sends (it stays stored as undecryptable).
