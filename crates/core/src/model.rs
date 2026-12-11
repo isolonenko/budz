@@ -32,6 +32,8 @@ pub struct ChatMessage {
     pub text: String,
     /// An attached file (the text is its caption).
     pub file: Option<FileRef>,
+    /// The author changed the text after sending.
+    pub edited: bool,
 }
 
 /// What an attachment really is, decided from its bytes on the receiving side
@@ -101,6 +103,17 @@ pub enum CoreEvent {
     SpaceRenamed {
         space: SpaceId,
         name: String,
+    },
+    /// A message's text changed (the author edited it).
+    MessageEdited {
+        space: SpaceId,
+        id: Ulid,
+        text: String,
+    },
+    /// A message was deleted by its author or an admin.
+    MessageDeleted {
+        space: SpaceId,
+        id: Ulid,
     },
     /// An admin shared a new relay list for the space; it's in use already.
     SpaceRelays {

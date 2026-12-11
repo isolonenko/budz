@@ -1215,6 +1215,11 @@ impl Inner {
     ) -> anyhow::Result<()> {
         let event = match content {
             Content::Chat { room, text } => {
+                // Sync can deliver an edit or delete before the message itself.
+                if self.store.is_deleted(topic, id, author)? {
+                    return Ok(());
+                }
+                let edit = self.store.latest_edit(topic, id, author)?;
                 let member = self.store.member(topic, author)?;
                 CoreEvent::Message {
                     space: topic,
@@ -1224,7 +1229,8 @@ impl Inner {
                         author,
                         author_name: member.as_ref().map(|m| m.name.clone()),
                         author_hue: member.and_then(|m| m.hue),
-                        text,
+                        edited: edit.is_some(),
+                        text: edit.map(|(_, t)| t).unwrap_or(text),
                         file: None,
                     },
                 }
@@ -1234,7 +1240,11 @@ impl Inner {
                 caption,
                 file,
             } => {
+                if self.store.is_deleted(topic, id, author)? {
+                    return Ok(());
+                }
                 self.new_files.notify_one();
+                let edit = self.store.latest_edit(topic, id, author)?;
                 let member = self.store.member(topic, author)?;
                 CoreEvent::Message {
                     space: topic,
@@ -1244,7 +1254,8 @@ impl Inner {
                         author,
                         author_name: member.as_ref().map(|m| m.name.clone()),
                         author_hue: member.and_then(|m| m.hue),
-                        text: caption,
+                        edited: edit.is_some(),
+                        text: edit.map(|(_, t)| t).unwrap_or(caption),
                         file: Some(file),
                     },
                 }
@@ -1266,6 +1277,45 @@ impl Inner {
                     .map(|s| s.name)
                     .unwrap_or_default();
                 CoreEvent::SpaceRenamed { space: topic, name }
+            }
+            Content::Edit { target, text } => {
+                // Only the author's own messages, and only the newest edit counts.
+                let own = matches!(
+                    self.store.event_meta(topic, target)?,
+                    Some((a, kind)) if a == author && kind == "chat"
+                );
+                let newest = self
+                    .store
+                    .latest_edit(topic, target, author)?
+                    .is_some_and(|(newest, _)| newest == id);
+                if !own || !newest || self.store.is_deleted(topic, target, author)? {
+                    return Ok(());
+                }
+                CoreEvent::MessageEdited {
+                    space: topic,
+                    id: target,
+                    text,
+                }
+            }
+            Content::Delete { target } => {
+                let admin = self
+                    .rt
+                    .lock()
+                    .unwrap()
+                    .get(&topic)
+                    .is_some_and(|rt| rt.membership.is_admin(&author));
+                if admin {
+                    self.store.mark_admin_delete(topic, id)?;
+                }
+                match self.store.event_meta(topic, target)? {
+                    Some((a, kind)) if kind == "chat" && (a == author || admin) => {
+                        CoreEvent::MessageDeleted {
+                            space: topic,
+                            id: target,
+                        }
+                    }
+                    _ => return Ok(()),
+                }
             }
             Content::Relays { urls } => {
                 // Admins only, and only the newest admin list counts (sync can
@@ -1630,6 +1680,42 @@ impl Space {
         })
         .await?;
         Ok(room)
+    }
+
+    /// Replaces the text of one of our own messages.
+    pub async fn edit_message(&self, target: Ulid, text: &str) -> anyhow::Result<()> {
+        let text = text.trim();
+        ensure!(!text.is_empty(), "message can't be empty");
+        ensure!(
+            matches!(self.inner.store.event_meta(self.topic, target)?,
+                Some((a, kind)) if a == self.inner.me() && kind == "chat"),
+            "you can only edit your own messages"
+        );
+        self.publish_content(Content::Edit {
+            target,
+            text: text.to_owned(),
+        })
+        .await?;
+        Ok(())
+    }
+
+    /// Deletes one of our messages, or anyone's if we're an admin.
+    pub async fn delete_message(&self, target: Ulid) -> anyhow::Result<()> {
+        let me = self.inner.me();
+        let admin = self
+            .inner
+            .rt
+            .lock()
+            .unwrap()
+            .get(&self.topic)
+            .is_some_and(|rt| rt.membership.is_admin(&me));
+        ensure!(
+            matches!(self.inner.store.event_meta(self.topic, target)?,
+                Some((a, kind)) if kind == "chat" && (a == me || admin)),
+            "you can only delete your own messages"
+        );
+        self.publish_content(Content::Delete { target }).await?;
+        Ok(())
     }
 
     /// Tells every member to use these relays for this space (admins only).
@@ -2897,6 +2983,79 @@ mod tests {
         assert_eq!(std::fs::read(local).unwrap(), b"patch notes");
         assert_eq!(kind, FileKind::Text);
         std::fs::remove_file(path).ok();
+    }
+
+    async fn msg_id(rx: &mut mpsc::Receiver<CoreEvent>, text: &str) -> Ulid {
+        let CoreEvent::Message { message, .. } = wait_for(
+            rx,
+            |e| matches!(e, CoreEvent::Message { message, .. } if message.text == text),
+        )
+        .await
+        else {
+            unreachable!()
+        };
+        message.id
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn edits_and_deletes_follow_the_rules() {
+        let (alice, mut alice_rx) = node("alice").await;
+        let (bob, mut bob_rx) = node("bob").await;
+        let space = alice.create_space("s").await.unwrap();
+        let topic = space.id();
+        bob.join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        wait_for(&mut bob_rx, |e| matches!(e, CoreEvent::PeerUp { .. })).await;
+        let room = general(&alice, topic);
+        let bob_space = bob.space(topic).unwrap();
+
+        bob_space.send_chat(&room, "helo").await.unwrap();
+        let typo = msg_id(&mut alice_rx, "helo").await;
+        bob_space.send_chat(&room, "spam").await.unwrap();
+        let spam = msg_id(&mut alice_rx, "spam").await;
+
+        // Bob fixes his typo; alice sees it live and in history.
+        bob_space.edit_message(typo, "hello").await.unwrap();
+        wait_for(&mut alice_rx, |e| {
+            matches!(e, CoreEvent::MessageEdited { id, text, .. } if *id == typo && text == "hello")
+        })
+        .await;
+        let history = alice.history(topic, &room, 50).unwrap();
+        let fixed = history.iter().find(|m| m.id == typo).unwrap();
+        assert_eq!((fixed.text.as_str(), fixed.edited), ("hello", true));
+
+        // Alice (owner) can't edit bob's message, but can delete it.
+        assert!(space.edit_message(spam, "pwned").await.is_err());
+        space.delete_message(spam).await.unwrap();
+        wait_for(
+            &mut bob_rx,
+            |e| matches!(e, CoreEvent::MessageDeleted { id, .. } if *id == spam),
+        )
+        .await;
+        assert!(
+            bob.history(topic, &room, 50)
+                .unwrap()
+                .iter()
+                .all(|m| m.id != spam)
+        );
+
+        // Bob, a plain member, can't delete alice's messages, even by forging.
+        space.send_chat(&room, "rules").await.unwrap();
+        let rules = msg_id(&mut bob_rx, "rules").await;
+        assert!(bob_space.delete_message(rules).await.is_err());
+        bob_space
+            .publish_content(Content::Delete { target: rules })
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            alice
+                .history(topic, &room, 50)
+                .unwrap()
+                .iter()
+                .any(|m| m.id == rules)
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

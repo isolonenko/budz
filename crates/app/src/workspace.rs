@@ -204,6 +204,10 @@ pub struct Workspace {
     files: HashMap<[u8; 32], files_ui::FileState>,
     /// Set after attaching so the caption text is cleared on the next frame.
     clear_composer: bool,
+    /// Our message being edited in the composer.
+    editing: Option<budz_core::Ulid>,
+    /// A delete awaiting its confirming second click.
+    confirm_delete: Option<budz_core::Ulid>,
     backup_revealed: bool,
     /// Result of the last update check, shown in Settings.
     update_status: Option<String>,
@@ -253,6 +257,12 @@ impl Workspace {
                             });
                             input.update(cx, |i, cx| i.reset(window, cx));
                         }
+                    } else if let Some(id) = this.editing.take() {
+                        if !text.is_empty() {
+                            this.svc.send(Command::EditMessage { space, id, text });
+                        }
+                        input.update(cx, |i, cx| i.reset(window, cx));
+                        cx.notify();
                     } else if let (false, Some(room)) = (text.is_empty(), this.active_room.clone())
                     {
                         this.svc.send(Command::SendChat { space, room, text });
@@ -407,6 +417,8 @@ impl Workspace {
             backup_text: None,
             files: HashMap::new(),
             clear_composer: false,
+            editing: None,
+            confirm_delete: None,
             mic_test: None,
             mic_test_starting: false,
             input_speech: false,
@@ -763,8 +775,57 @@ impl Workspace {
         }
     }
 
+    fn start_edit(&mut self, id: budz_core::Ulid, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(text) = self
+            .messages
+            .iter()
+            .find(|m| m.id == id)
+            .map(|m| m.text.clone())
+        else {
+            return;
+        };
+        self.editing = Some(id);
+        self.composer
+            .update(cx, |i, cx| i.set_text(&text, window, cx));
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn cancel_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editing.take().is_some() {
+            self.composer.update(cx, |i, cx| i.reset(window, cx));
+            cx.notify();
+        }
+    }
+
+    /// Two clicks: the first arms the button, the second deletes.
+    fn delete_message(&mut self, id: budz_core::Ulid, cx: &mut Context<Self>) {
+        let Some(space) = self.active_space else {
+            return;
+        };
+        if self.confirm_delete == Some(id) {
+            self.confirm_delete = None;
+            self.svc.send(Command::DeleteMessage { space, id });
+        } else {
+            self.confirm_delete = Some(id);
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(Duration::from_secs(3)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.confirm_delete == Some(id) {
+                        this.confirm_delete = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() || self.invite.take().is_some() {
+        if self.editing.is_some() {
+            self.cancel_edit(window, cx);
+        } else if self.menu.take().is_some() || self.invite.take().is_some() {
         } else if let Overlay::Settings(_) = self.overlay {
             self.overlay = Overlay::None;
         } else if matches!(self.overlay, Overlay::Onboarding(..)) && !self.spaces.is_empty() {
@@ -1003,6 +1064,23 @@ impl Workspace {
                             *s.mentions.entry(message.room).or_default() += 1;
                         }
                     }
+                }
+            }
+            CoreEvent::MessageEdited { space, id, text } => {
+                if self.active_space == Some(space)
+                    && let Some(ix) = self.messages.iter().position(|m| m.id == id)
+                {
+                    self.messages[ix].text = text;
+                    self.messages[ix].edited = true;
+                    self.list.splice(ix..ix + 1, 1);
+                }
+            }
+            CoreEvent::MessageDeleted { space, id } => {
+                if self.active_space == Some(space)
+                    && let Some(ix) = self.messages.iter().position(|m| m.id == id)
+                {
+                    self.messages.remove(ix);
+                    self.list.splice(ix..ix + 1, 0);
                 }
             }
             CoreEvent::RoomCreated { space, room } => {
@@ -1851,62 +1929,100 @@ impl Workspace {
 
         let has_text = !self.composer.read(cx).text().trim().is_empty();
         let composer_focused = self.composer.read(cx).is_focused(window);
-        let composer = div().flex_none().px(px(16.)).pb(px(16.)).child(
+        let editing_strip = self.editing.map(|_| {
             div()
-                .min_h(px(42.))
-                .px(px(6.))
                 .flex()
                 .items_center()
-                .gap(px(4.))
-                .rounded(px(8.))
-                .border_1()
-                .border_color(if composer_focused {
-                    t.border_strong
-                } else {
-                    t.border
-                })
-                .bg(t.bg3)
-                .child(
-                    icon_button(t, "attach", "plus", 30., IconState::Normal)
-                        .on_click(cx.listener(|this, _, _, cx| this.attach_file(cx))),
-                )
+                .gap(px(8.))
+                .px(px(4.))
+                .pb(px(6.))
+                .text_size(px(12.))
+                .text_color(t.text2)
+                .child(icon("pencil", 13., t.accent_text))
+                .child("Editing message")
                 .child(
                     div()
-                        .flex_1()
-                        .h(px(40.))
-                        .flex()
-                        .items_center()
-                        .child(self.composer.clone()),
-                )
-                .child(
-                    div()
-                        .px(px(4.))
-                        .text_size(px(11.))
                         .text_color(t.text3)
-                        .child("Enter to send"),
+                        .child("· Esc to cancel, Enter to save"),
                 )
-                .child(
-                    div()
-                        .id("send")
-                        .size(px(30.))
-                        .flex_none()
-                        .rounded(px(6.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(if has_text { t.accent } else { transparent() })
-                        .cursor_pointer()
-                        .child(icon(
-                            "arrow-up",
-                            16.,
-                            if has_text { t.accent_fg } else { t.text3 },
-                        ))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.composer.update(cx, |_, cx| cx.emit(Submit));
-                            let _ = w;
-                        })),
-                ),
-        );
+        });
+        let composer = div()
+            .flex_none()
+            .px(px(16.))
+            .pb(px(16.))
+            .children(editing_strip)
+            // Up in an empty composer edits our last message, like Discord.
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "up"
+                    && this.editing.is_none()
+                    && this.composer.read(cx).text().is_empty()
+                    && let Some(id) = this
+                        .messages
+                        .iter()
+                        .rev()
+                        .find(|m| Some(m.author) == this.me && m.file.is_none())
+                        .map(|m| m.id)
+                {
+                    this.start_edit(id, window, cx);
+                    cx.stop_propagation();
+                }
+            }))
+            .child(
+                div()
+                    .min_h(px(42.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(if composer_focused {
+                        t.border_strong
+                    } else {
+                        t.border
+                    })
+                    .bg(t.bg3)
+                    .child(
+                        icon_button(t, "attach", "plus", 30., IconState::Normal)
+                            .on_click(cx.listener(|this, _, _, cx| this.attach_file(cx))),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .h(px(40.))
+                            .flex()
+                            .items_center()
+                            .child(self.composer.clone()),
+                    )
+                    .child(
+                        div()
+                            .px(px(4.))
+                            .text_size(px(11.))
+                            .text_color(t.text3)
+                            .child("Enter to send"),
+                    )
+                    .child(
+                        div()
+                            .id("send")
+                            .size(px(30.))
+                            .flex_none()
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(if has_text { t.accent } else { transparent() })
+                            .cursor_pointer()
+                            .child(icon(
+                                "arrow-up",
+                                16.,
+                                if has_text { t.accent_fg } else { t.text3 },
+                            ))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.composer.update(cx, |_, cx| cx.emit(Submit));
+                                let _ = w;
+                            })),
+                    ),
+            );
 
         let chat = div()
             .flex_1()
@@ -2002,13 +2118,28 @@ impl Workspace {
         let mention = self.mentions_me(&msg.text);
 
         let attachment = self.render_attachment(&t, msg, cx);
+        let edited = msg.edited.then(|| {
+            div()
+                .text_size(px(10.))
+                .text_color(t.text3)
+                .child("(edited)")
+        });
         let body = div()
             .flex()
             .flex_col()
             .when(!msg.text.is_empty() || attachment.is_none(), |d| {
-                d.child(message_body(&t, &msg.text))
+                d.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_baseline()
+                        .gap(px(6.))
+                        .child(message_body(&t, &msg.text))
+                        .children(edited),
+                )
             })
             .children(attachment);
+        let actions = self.render_message_actions(&t, msg, ix, cx);
         let time = format_time(msg.id.timestamp_ms());
         let (soft_hover, row_bg) = (
             t.bg_hover_soft,
@@ -2026,6 +2157,7 @@ impl Workspace {
         let group = SharedString::from(format!("msg-{ix}"));
         let mut row = div()
             .w_full()
+            .relative()
             .id(("msg", ix))
             .group(group.clone())
             .flex()
@@ -2049,7 +2181,7 @@ impl Workspace {
                         .text_size(px(10.))
                         .line_height(px(20.))
                         .text_color(transparent())
-                        .group_hover(group, move |s| s.text_color(text3))
+                        .group_hover(group.clone(), move |s| s.text_color(text3))
                         .child(time),
                 )
                 .child(div().flex_1().min_w(px(0.)).child(body));
@@ -2102,6 +2234,16 @@ impl Workspace {
                 );
         }
 
+        let row = row.children(actions.map(|a| {
+            div()
+                .absolute()
+                .top(px(-10.))
+                .right(px(16.))
+                .invisible()
+                .group_hover(group.clone(), |s| s.visible())
+                .when(self.confirm_delete == Some(msg.id), |d| d.visible())
+                .child(a)
+        }));
         if new_day {
             div()
                 .w_full()
@@ -3563,6 +3705,69 @@ fn count_badge(t: &Theme, n: u32) -> impl IntoElement {
 }
 
 /// Message text with `@mentions` highlighted.
+impl Workspace {
+    /// Hover toolbar: edit for our own messages, delete for ours (or anyone's as admin).
+    fn render_message_actions(
+        &self,
+        t: &Theme,
+        msg: &ChatMessage,
+        ix: usize,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let mine = Some(msg.author) == self.me;
+        let admin = self
+            .active()
+            .is_some_and(|s| s.my_role >= Some(Role::Admin));
+        if !mine && !admin {
+            return None;
+        }
+        let id = msg.id;
+        let arming = self.confirm_delete == Some(id);
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .rounded(px(6.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.bg1)
+            .shadow_sm();
+        if mine && msg.file.is_none() {
+            bar = bar.child(
+                icon_button(t, ("edit-msg", ix), "pencil", 26., IconState::Normal)
+                    .on_click(cx.listener(move |this, _, w, cx| this.start_edit(id, w, cx))),
+            );
+        }
+        let danger = t.danger;
+        bar = bar.child(
+            icon_button(
+                t,
+                ("delete-msg", ix),
+                "trash-2",
+                26.,
+                if arming {
+                    IconState::Danger
+                } else {
+                    IconState::Normal
+                },
+            )
+            .when(arming, |d| d.bg(danger.opacity(0.15)))
+            .on_click(cx.listener(move |this, _, _, cx| this.delete_message(id, cx))),
+        );
+        if arming {
+            bar = bar.child(
+                div()
+                    .pr(px(6.))
+                    .text_size(px(11.))
+                    .text_color(t.danger_text)
+                    .child("Click again to delete"),
+            );
+        }
+        Some(bar.into_any_element())
+    }
+}
+
 fn message_body(t: &Theme, text: &str) -> impl IntoElement {
     let mut highlights = Vec::new();
     let bytes = text.as_bytes();

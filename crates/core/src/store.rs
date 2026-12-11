@@ -95,6 +95,12 @@ impl Store {
         let _ = conn.execute("ALTER TABLE names ADD COLUMN hue INTEGER", []);
         // Attachment metadata (postcard FileRef) for chat rows.
         let _ = conn.execute("ALTER TABLE events ADD COLUMN extra BLOB", []);
+        // Edits and deletes point at the message they change.
+        let _ = conn.execute("ALTER TABLE events ADD COLUMN target BLOB", []);
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS events_target ON events (topic, target)",
+            [],
+        )?;
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -173,6 +179,12 @@ impl Store {
             Content::Attachment { file, .. } => Some(budz_proto::Wire::encode(file)),
             _ => None,
         };
+        let target = match content {
+            Content::Edit { target, .. } | Content::Delete { target } => {
+                Some(target.to_bytes().to_vec())
+            }
+            _ => None,
+        };
         let (kind, room, text) = match content {
             Content::Chat { room, text } => ("chat", Some(room.as_str()), Some(text.as_str())),
             Content::Attachment { room, caption, .. } => {
@@ -183,10 +195,21 @@ impl Store {
             }
             Content::SpaceName { name } => ("space_name", None, Some(name.as_str())),
             Content::Relays { .. } => ("relays", None, None),
+            Content::Edit { text, .. } => ("edit", None, Some(text.as_str())),
+            Content::Delete { .. } => ("delete", None, None),
         };
         tx.execute(
-            "UPDATE events SET kind = ?3, room = ?4, text = ?5, extra = ?6 WHERE topic = ?1 AND id = ?2",
-            params![topic.as_bytes(), id.to_bytes(), kind, room, text, extra],
+            "UPDATE events SET kind = ?3, room = ?4, text = ?5, extra = ?6, target = ?7
+             WHERE topic = ?1 AND id = ?2",
+            params![
+                topic.as_bytes(),
+                id.to_bytes(),
+                kind,
+                room,
+                text,
+                extra,
+                target
+            ],
         )?;
         match content {
             // First creation wins; later duplicates of the same room id are ignored.
@@ -213,7 +236,11 @@ impl Store {
                     )?;
                 }
             }
-            Content::Chat { .. } | Content::Attachment { .. } | Content::Relays { .. } => {}
+            Content::Chat { .. }
+            | Content::Attachment { .. }
+            | Content::Relays { .. }
+            | Content::Edit { .. }
+            | Content::Delete { .. } => {}
         }
         tx.commit()?;
         Ok(())
@@ -257,6 +284,66 @@ impl Store {
             out.push((ulid_from(&id)?, key_from(&author)?));
         }
         Ok(out)
+    }
+
+    /// Author and kind of a stored event, if we have it.
+    pub fn event_meta(
+        &self,
+        topic: TopicId,
+        id: Ulid,
+    ) -> anyhow::Result<Option<(EndpointId, String)>> {
+        let row: Option<(Vec<u8>, String)> = self
+            .conn()
+            .query_row(
+                "SELECT author, kind FROM events WHERE topic = ?1 AND id = ?2",
+                params![topic.as_bytes(), id.to_bytes()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(a, k)| Ok((key_from(&a)?, k))).transpose()
+    }
+
+    /// Whether a valid delete for message `target` (by `author`) is stored.
+    pub fn is_deleted(
+        &self,
+        topic: TopicId,
+        target: Ulid,
+        author: EndpointId,
+    ) -> anyhow::Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM events WHERE topic = ?1 AND kind = 'delete'
+               AND target = ?2 AND (author = ?3 OR text = 'admin'))",
+            params![topic.as_bytes(), target.to_bytes(), author.as_bytes()],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// Records that a delete was sent by an admin (so it applies to anyone's message).
+    pub fn mark_admin_delete(&self, topic: TopicId, id: Ulid) -> anyhow::Result<()> {
+        self.conn().execute(
+            "UPDATE events SET text = 'admin' WHERE topic = ?1 AND id = ?2 AND kind = 'delete'",
+            params![topic.as_bytes(), id.to_bytes()],
+        )?;
+        Ok(())
+    }
+
+    /// The newest edit text by `author` for message `target`, if any.
+    pub fn latest_edit(
+        &self,
+        topic: TopicId,
+        target: Ulid,
+        author: EndpointId,
+    ) -> anyhow::Result<Option<(Ulid, String)>> {
+        let row: Option<(Vec<u8>, String)> = self
+            .conn()
+            .query_row(
+                "SELECT id, text FROM events WHERE topic = ?1 AND kind = 'edit' AND target = ?2
+                   AND author = ?3 ORDER BY id DESC LIMIT 1",
+                params![topic.as_bytes(), target.to_bytes(), author.as_bytes()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        row.map(|(id, t)| Ok((ulid_from(&id)?, t))).transpose()
     }
 
     /// Signed bytes of events of the given kinds, in id order.
@@ -384,9 +471,19 @@ impl Store {
     ) -> anyhow::Result<Vec<ChatMessage>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT e.id, e.author, e.text, n.name, n.hue, e.extra FROM events e
+            // Latest edit by the same author wins; deletes by the author or an
+            // admin (marked 'admin' when applied) hide the message.
+            "SELECT e.id, e.author, e.text, n.name, n.hue, e.extra,
+                    (SELECT x.text FROM events x
+                      WHERE x.topic = e.topic AND x.kind = 'edit' AND x.target = e.id
+                        AND x.author = e.author
+                      ORDER BY x.id DESC LIMIT 1)
+             FROM events e
              LEFT JOIN names n ON n.topic = e.topic AND n.author = e.author
              WHERE e.topic = ?1 AND e.room = ?2 AND e.kind = 'chat'
+               AND NOT EXISTS (SELECT 1 FROM events d
+                      WHERE d.topic = e.topic AND d.kind = 'delete' AND d.target = e.id
+                        AND (d.author = e.author OR d.text = 'admin'))
              ORDER BY e.id DESC LIMIT ?3",
         )?;
         let rows = stmt.query_map(params![topic.as_bytes(), room, limit as i64], |r| {
@@ -397,18 +494,20 @@ impl Store {
                 r.get::<_, Option<String>>(3)?,
                 r.get::<_, Option<i64>>(4)?,
                 r.get::<_, Option<Vec<u8>>>(5)?,
+                r.get::<_, Option<String>>(6)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, author, text, author_name, hue, extra) = row?;
+            let (id, author, text, author_name, hue, extra, edit) = row?;
             out.push(ChatMessage {
                 id: ulid_from(&id)?,
                 room: room.to_owned(),
                 author: key_from(&author)?,
                 author_name,
                 author_hue: hue.map(|h| h as u16),
-                text,
+                edited: edit.is_some(),
+                text: edit.unwrap_or(text),
                 file: extra
                     .and_then(|b| <budz_proto::FileRef as budz_proto::Wire>::decode(&b).ok()),
             });

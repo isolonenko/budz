@@ -45,6 +45,15 @@ pub enum Command {
         space: SpaceId,
         member: crate::EndpointId,
     },
+    EditMessage {
+        space: SpaceId,
+        id: ulid::Ulid,
+        text: String,
+    },
+    DeleteMessage {
+        space: SpaceId,
+        id: ulid::Ulid,
+    },
     /// Change our display name and avatar hue in every space.
     SetProfile {
         name: String,
@@ -279,6 +288,16 @@ async fn handle(
         }
         Command::RemoveMember { space: id, member } => {
             space(node, id)?.remove_member(member).await?;
+        }
+        Command::EditMessage {
+            space: id,
+            id: msg,
+            text,
+        } => {
+            space(node, id)?.edit_message(msg, &text).await?;
+        }
+        Command::DeleteMessage { space: id, id: msg } => {
+            space(node, id)?.delete_message(msg).await?;
         }
         Command::SetProfile { name, hue } => node.set_profile(&name, hue).await?,
         Command::ShareRelays { space: id, relays } => {

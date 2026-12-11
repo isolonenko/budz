@@ -24,3 +24,4 @@ pub use model::{
 };
 pub use node::{INVITE_TTL, INVITE_USES, Node, NodeConfig, Space, pq_only_provider};
 pub use ticket::SpaceTicket;
+pub use ulid::Ulid;

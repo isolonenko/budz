@@ -194,6 +194,8 @@ fn print_core(
         }
         CoreEvent::SpaceRenamed { name, .. } => println!("> space is now '{name}'"),
         CoreEvent::SpaceRelays { relays, .. } => println!("> space relays: {relays:?}"),
+        CoreEvent::MessageEdited { text, .. } => println!("> (edited) {text}"),
+        CoreEvent::MessageDeleted { .. } => println!("> a message was deleted"),
         CoreEvent::MembersChanged { members, .. } => {
             println!(
                 "> members: {}",

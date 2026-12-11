@@ -113,6 +113,15 @@ pub enum Content {
     Relays {
         urls: Vec<String>,
     },
+    /// New text for one of the author's own messages (newest edit wins).
+    Edit {
+        target: Ulid,
+        text: String,
+    },
+    /// Removes a message: the author's own, or anyone's if sent by an admin.
+    Delete {
+        target: Ulid,
+    },
 }
 
 /// Points at an encrypted blob: fetch it by `hash` (blake3 of the ciphertext),
