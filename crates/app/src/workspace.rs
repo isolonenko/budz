@@ -618,9 +618,9 @@ impl Workspace {
             .map(|d| f32::from(d.bounds().size.width))
             .unwrap_or(1440.);
         match w {
-            w if w >= 3000. => 1.4,
-            w if w >= 2400. => 1.25,
-            w if w >= 1900. => 1.1,
+            w if w >= 3000. => 1.5,
+            w if w >= 2400. => 1.35,
+            w if w >= 1900. => 1.15,
             _ => 1.0,
         }
     }
@@ -659,11 +659,11 @@ impl Workspace {
         window.set_rem_size(gpui::px(16. * self.ui_scale));
         let vw = self.design_width(window);
         self.sidebar_w = match self.prefs.sidebar_w {
-            0 => (vw * 0.19).clamp(232., 320.),
+            0 => (vw * 0.19).clamp(232., 340.),
             w => f32::from(w).clamp(SIDEBAR_RANGE.0, SIDEBAR_RANGE.1),
         };
         self.members_w = match self.prefs.members_w {
-            0 => (vw * 0.17).clamp(220., 300.),
+            0 => (vw * 0.17).clamp(220., 320.),
             w => f32::from(w).clamp(MEMBERS_RANGE.0, MEMBERS_RANGE.1),
         };
         let members = self.prefs.members_open && vw >= MEMBERS_MIN_WIDTH;
