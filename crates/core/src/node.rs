@@ -9,8 +9,8 @@ use std::{
 use anyhow::{Context, anyhow, bail, ensure};
 use budz_proto::{
     Content, Event, EventBody, JOIN_ALPN, JoinRequest, JoinResponse, Payload, PresenceInfo, Role,
-    RoomKind, SYNC_ALPN, Sealed, Signal, Signed, Status, SyncRequest, SyncResponse, WIRE_VERSION,
-    Wire, join_proof_message,
+    RoomKind, SYNC_ALPN, Sealed, Signal, Signed, Status, SyncRequest, SyncResponse, VOICE_ALPN,
+    VoiceHello, VoiceState, WIRE_VERSION, Wire, join_proof_message,
 };
 use futures_lite::StreamExt;
 use iroh::{
@@ -87,6 +87,14 @@ struct Inner {
     rt: Mutex<HashMap<SpaceId, SpaceRt>>,
     /// Our own status, announced in heartbeats.
     status: Mutex<Status>,
+    /// Weak self-reference, for spawning tasks from `&self` methods.
+    this: std::sync::OnceLock<std::sync::Weak<Inner>>,
+    voice: Mutex<Option<VoiceSession>>,
+    /// Voice room of each member, per space (from presence).
+    voice_states: Mutex<HashMap<(SpaceId, EndpointId), VoiceState>>,
+    voice_mode: Mutex<budz_voice::InputMode>,
+    /// Echo cancellation, noise suppression (applied when joining voice).
+    voice_processing: Mutex<(bool, bool)>,
     /// Last presence per (space, member).
     seen: Mutex<HashMap<(SpaceId, EndpointId), (std::time::Instant, Status)>>,
     /// Connections per peer, for path (direct/relay) and RTT reporting.
@@ -177,9 +185,15 @@ impl Node {
             spaces: Mutex::new(HashMap::new()),
             rt: Mutex::new(HashMap::new()),
             status: Mutex::new(Status::Online),
+            this: std::sync::OnceLock::new(),
+            voice: Mutex::new(None),
+            voice_states: Mutex::new(HashMap::new()),
+            voice_mode: Mutex::new(budz_voice::EngineConfig::default().mode),
+            voice_processing: Mutex::new((true, true)),
             seen: Mutex::new(HashMap::new()),
             conns,
         });
+        let _ = inner.this.set(Arc::downgrade(&inner));
         tokio::spawn(heartbeat(Arc::downgrade(&inner)));
         let router = Router::builder(endpoint)
             .accept(
@@ -197,6 +211,13 @@ impl Node {
                 },
             )
             .accept(JOIN_ALPN, JoinHandler(inner.clone()))
+            .accept(
+                VOICE_ALPN,
+                Gated {
+                    inner: inner.clone(),
+                    handler: VoiceHandler(inner.clone()),
+                },
+            )
             .spawn();
         Ok((Self { inner, router }, events_rx))
     }
@@ -326,14 +347,24 @@ impl Node {
         let mut accepted = None;
         for peer in &ticket.peers {
             self.inner.lookup.add_endpoint_info(peer.clone());
-            match self.inner.request_join(peer.id, topic, &join).await {
-                Ok(events) => {
-                    accepted = Some(events);
-                    break;
-                }
-                Err(e) => {
-                    tracing::warn!("join via {} failed: {e:#}", peer.id.fmt_short());
-                    last_err = e;
+        }
+        // A few rounds over the listed peers: first contact can fail while paths are set up.
+        'rounds: for round in 0..3u64 {
+            if round > 0 {
+                tokio::time::sleep(Duration::from_millis(500 * round)).await;
+            }
+            for peer in &ticket.peers {
+                match self.inner.request_join(peer.id, topic, &join).await {
+                    Ok(events) => {
+                        accepted = Some(events);
+                        break 'rounds;
+                    }
+                    // A definitive rejection won't change on retry.
+                    Err(e) if e.to_string().starts_with("invite rejected") => return Err(e),
+                    Err(e) => {
+                        tracing::warn!("join via {} failed: {e:#}", peer.id.fmt_short());
+                        last_err = e;
+                    }
                 }
             }
         }
@@ -382,7 +413,96 @@ impl Node {
         self.inner.announce_all().await;
     }
 
+    // ── voice ──
+
+    /// Joins a voice room: starts the audio engine and connects to the others in it.
+    pub async fn join_voice(&self, space: SpaceId, room: &str) -> anyhow::Result<()> {
+        self.leave_voice().await;
+        ensure!(self.my_role(space).is_some(), "not a member of this space");
+        let mode = *self.inner.voice_mode.lock().unwrap();
+        let (echo_cancellation, noise_suppression) = *self.inner.voice_processing.lock().unwrap();
+        let (engine, packets) = tokio::task::spawn_blocking(move || {
+            budz_voice::Engine::start(budz_voice::EngineConfig {
+                mode,
+                echo_cancellation,
+                noise_suppression,
+            })
+        })
+        .await??;
+        let engine = Arc::new(engine);
+        let conns: Arc<Mutex<HashMap<EndpointId, Connection>>> = Arc::default();
+        // Fan our packets out to every voice connection. Ends when the engine stops.
+        let out = conns.clone();
+        std::thread::Builder::new()
+            .name("budz-voice-send".into())
+            .spawn(move || {
+                for packet in packets {
+                    let bytes = bytes::Bytes::from(packet);
+                    for conn in out.lock().unwrap().values() {
+                        let _ = conn.send_datagram(bytes.clone());
+                    }
+                }
+            })?;
+        tokio::spawn(voice_levels(
+            Arc::downgrade(&self.inner),
+            Arc::downgrade(&engine),
+        ));
+        *self.inner.voice.lock().unwrap() = Some(VoiceSession {
+            space,
+            room: room.to_owned(),
+            engine,
+            conns,
+            muted: false,
+            deafened: false,
+        });
+        self.inner.announce_all().await;
+        self.inner.connect_voice_peers();
+        Ok(())
+    }
+
+    pub async fn leave_voice(&self) {
+        let Some(session) = self.inner.voice.lock().unwrap().take() else {
+            return;
+        };
+        for conn in session.conns.lock().unwrap().values() {
+            conn.close(0u32.into(), b"left voice");
+        }
+        // Stopping joins the audio threads.
+        let engine = session.engine;
+        let _ = tokio::task::spawn_blocking(move || drop(engine)).await;
+        self.inner.announce_all().await;
+    }
+
+    pub async fn set_voice_flags(&self, muted: bool, deafened: bool) {
+        if let Some(s) = self.inner.voice.lock().unwrap().as_mut() {
+            s.muted = muted;
+            s.deafened = deafened;
+            s.engine.set_muted(muted);
+            s.engine.set_deafened(deafened);
+        }
+        self.inner.announce_all().await;
+    }
+
+    /// Takes effect the next time we join voice.
+    pub fn set_audio_processing(&self, echo_cancellation: bool, noise_suppression: bool) {
+        *self.inner.voice_processing.lock().unwrap() = (echo_cancellation, noise_suppression);
+    }
+
+    pub fn set_ptt(&self, down: bool) {
+        if let Some(s) = self.inner.voice.lock().unwrap().as_ref() {
+            s.engine.set_ptt(down);
+        }
+    }
+
+    pub fn set_input_mode(&self, mode: budz_voice::InputMode) {
+        *self.inner.voice_mode.lock().unwrap() = mode;
+        if let Some(s) = self.inner.voice.lock().unwrap().as_ref() {
+            s.engine.set_mode(mode);
+        }
+    }
+
     pub async fn shutdown(self) -> anyhow::Result<()> {
+        self.leave_voice().await;
         *self.inner.status.lock().unwrap() = Status::Offline;
         // Best effort: tell friends we're leaving instead of making them wait for the timeout.
         let _ = tokio::time::timeout(Duration::from_secs(1), self.inner.announce_all()).await;
@@ -763,6 +883,8 @@ impl Inner {
                         })
                         .await;
                     }
+                    let voice = info.voice.filter(|_| info.status != Status::Offline);
+                    self.update_voice_state(topic, author, voice).await;
                 }
             }
             Payload::Signal(sealed) => {
@@ -1227,10 +1349,23 @@ impl Space {
     }
 
     async fn announce(&self) -> anyhow::Result<()> {
+        let voice = self
+            .inner
+            .voice
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|s| s.space == self.topic)
+            .map(|s| VoiceState {
+                room: s.room.clone(),
+                muted: s.muted,
+                deafened: s.deafened,
+            });
         let info = PresenceInfo {
             name: self.inner.name.clone(),
             hue: self.inner.hue,
             status: *self.inner.status.lock().unwrap(),
+            voice,
         };
         if let Some(bytes) = self
             .inner
@@ -1478,6 +1613,222 @@ impl ProtocolHandler for JoinHandler {
     }
 }
 
+// ── voice networking ─────────────────────────────────────────
+
+struct VoiceSession {
+    space: SpaceId,
+    room: String,
+    engine: Arc<budz_voice::Engine>,
+    conns: Arc<Mutex<HashMap<EndpointId, Connection>>>,
+    muted: bool,
+    deafened: bool,
+}
+
+impl Inner {
+    async fn update_voice_state(
+        &self,
+        space: SpaceId,
+        peer: EndpointId,
+        state: Option<VoiceState>,
+    ) {
+        let previous = {
+            let mut states = self.voice_states.lock().unwrap();
+            match &state {
+                Some(st) => states.insert((space, peer), st.clone()),
+                None => states.remove(&(space, peer)),
+            }
+        };
+        if previous == state {
+            return;
+        }
+        self.emit(CoreEvent::Voice {
+            space,
+            peer,
+            state: state.clone(),
+        })
+        .await;
+        // Hang up on someone who left our room; dial someone who joined it.
+        let ours = self
+            .voice
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|s| s.space == space)
+            .map(|s| (s.room.clone(), s.conns.clone(), s.engine.clone()));
+        if let Some((room, conns, engine)) = ours {
+            if state.as_ref().is_none_or(|st| st.room != room) {
+                if let Some(conn) = conns.lock().unwrap().remove(&peer) {
+                    conn.close(0u32.into(), b"left room");
+                }
+                engine.remove_peer(peer.as_bytes());
+            } else {
+                self.connect_voice_peers();
+            }
+        }
+    }
+
+    /// Dials room members we aren't connected to. The lower key dials, so each
+    /// pair gets exactly one connection.
+    fn connect_voice_peers(&self) {
+        let Some(this) = self.this.get().and_then(std::sync::Weak::upgrade) else {
+            return;
+        };
+        let me = self.me();
+        let targets: Vec<EndpointId> = {
+            let voice = self.voice.lock().unwrap();
+            let Some(session) = voice.as_ref() else {
+                return;
+            };
+            let conns = session.conns.lock().unwrap();
+            self.voice_states
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|((sp, peer), st)| {
+                    *sp == session.space
+                        && st.room == session.room
+                        && me < *peer
+                        && !conns.contains_key(peer)
+                })
+                .map(|((_, peer), _)| *peer)
+                .collect()
+        };
+        for peer in targets {
+            let inner = this.clone();
+            tokio::spawn(async move {
+                if let Err(e) = inner.dial_voice(peer).await {
+                    tracing::warn!("voice dial to {} failed: {e:#}", peer.fmt_short());
+                }
+            });
+        }
+    }
+
+    async fn dial_voice(self: Arc<Self>, peer: EndpointId) -> anyhow::Result<()> {
+        let (space, room) = {
+            let voice = self.voice.lock().unwrap();
+            let s = voice.as_ref().context("not in voice")?;
+            (s.space, s.room.clone())
+        };
+        let conn = self
+            .endpoint
+            .connect(EndpointAddr::new(peer), VOICE_ALPN)
+            .await?;
+        let (mut send, _recv) = conn.open_bi().await?;
+        send.write_all(
+            &VoiceHello {
+                topic: *space.as_bytes(),
+                room: room.clone(),
+            }
+            .encode(),
+        )
+        .await?;
+        send.finish()?;
+        self.run_voice_conn(space, room, peer, conn).await;
+        Ok(())
+    }
+
+    /// Registers a voice connection and feeds its datagrams to the engine until it closes.
+    async fn run_voice_conn(
+        &self,
+        space: SpaceId,
+        room: String,
+        peer: EndpointId,
+        conn: Connection,
+    ) {
+        let engine = {
+            let voice = self.voice.lock().unwrap();
+            let Some(s) = voice
+                .as_ref()
+                .filter(|s| s.space == space && s.room == room)
+            else {
+                conn.close(0u32.into(), b"not in that room");
+                return;
+            };
+            s.conns.lock().unwrap().insert(peer, conn.clone());
+            Arc::downgrade(&s.engine)
+        };
+        while let Ok(datagram) = conn.read_datagram().await {
+            let Some(engine) = engine.upgrade() else {
+                break;
+            };
+            engine.push_packet(*peer.as_bytes(), &datagram);
+        }
+        if let Some(s) = self.voice.lock().unwrap().as_ref() {
+            let mut conns = s.conns.lock().unwrap();
+            if conns
+                .get(&peer)
+                .is_some_and(|c| c.stable_id() == conn.stable_id())
+            {
+                conns.remove(&peer);
+            }
+            s.engine.remove_peer(peer.as_bytes());
+        }
+    }
+}
+
+/// Reports audio levels to the UI while in voice.
+async fn voice_levels(inner: std::sync::Weak<Inner>, engine: std::sync::Weak<budz_voice::Engine>) {
+    let mut tick = tokio::time::interval(Duration::from_millis(100));
+    loop {
+        tick.tick().await;
+        let (Some(inner), Some(engine)) = (inner.upgrade(), engine.upgrade()) else {
+            return;
+        };
+        let levels = engine.levels();
+        let ids = |f: fn(&budz_voice::PeerLevel) -> bool| {
+            levels
+                .peers
+                .iter()
+                .filter(|(_, l)| f(l))
+                .filter_map(|(id, _)| PublicKey::from_bytes(id).ok())
+                .collect::<Vec<_>>()
+        };
+        let speaking = ids(|l| l.speaking);
+        let receiving = ids(|l| l.receiving);
+        inner
+            .emit(CoreEvent::VoiceLevels {
+                transmitting: levels.transmitting,
+                input_db: levels.input_db,
+                speaking,
+                receiving,
+            })
+            .await;
+    }
+}
+
+/// Accepts voice connections from members in the same room as us.
+struct VoiceHandler(Arc<Inner>);
+
+impl std::fmt::Debug for VoiceHandler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("VoiceHandler")
+    }
+}
+
+impl ProtocolHandler for VoiceHandler {
+    async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let remote = connection.remote_id();
+        let (_send, mut recv) = connection.accept_bi().await?;
+        let hello = VoiceHello::decode(&recv.read_to_end(1024).await.map_err(accept_err)?)
+            .map_err(accept_err)?;
+        let space = TopicId::from_bytes(hello.topic);
+        let member = self
+            .0
+            .rt
+            .lock()
+            .unwrap()
+            .get(&space)
+            .is_some_and(|rt| rt.membership.is_active(&remote));
+        if !member {
+            return Err(accept_err("voice from a non-member of that space"));
+        }
+        self.0
+            .run_voice_conn(space, hello.room, remote, connection)
+            .await;
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1622,7 +1973,7 @@ mod tests {
         carol
             .join_space(&space.invite_ticket().await.unwrap())
             .await
-            .unwrap();
+            .unwrap_or_else(|e| panic!("carol join: {e:#}"));
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(bob_space.remove_member(carol.id()).await.is_err());
     }

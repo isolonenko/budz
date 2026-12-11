@@ -31,6 +31,9 @@ use crate::{
     theme::{self, Accent, ActiveTheme, Mode, Theme},
 };
 
+#[path = "voice_ui.rs"]
+mod voice_ui;
+
 actions!(workspace, [Dismiss]);
 
 const TOAST_MS: u64 = 2600;
@@ -55,6 +58,8 @@ struct SpaceState {
     mentions: HashMap<String, u32>,
     /// Members currently online or idle (from encrypted heartbeats).
     online: HashMap<EndpointId, Presence>,
+    /// Who is in which voice room (from presence).
+    voice: HashMap<EndpointId, budz_core::VoiceState>,
     /// room → who is typing, and when we last heard.
     typing: HashMap<String, HashMap<EndpointId, std::time::Instant>>,
     /// Display names, including people who have since left.
@@ -76,6 +81,7 @@ impl SpaceState {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
+    Audio,
     Relays,
     Appearance,
 }
@@ -144,12 +150,22 @@ pub struct Workspace {
     deafened: bool,
     /// Set when we learn we were removed from a space; shown as a toast.
     removed_notice: Option<String>,
+    voice_error: Option<String>,
     /// A typing event arrived; schedule a re-render to expire it.
     typing_dirty: bool,
     last_typing_sent: Option<std::time::Instant>,
     links: HashMap<EndpointId, Link>,
     last_activity: std::time::Instant,
     idle: bool,
+    /// Our voice room, if any.
+    voice: Option<(SpaceId, String)>,
+    /// Show the voice room screen instead of chat.
+    voice_screen: bool,
+    speaking: HashSet<EndpointId>,
+    receiving: HashSet<EndpointId>,
+    transmitting: bool,
+    input_db: f32,
+    ptt_down: bool,
     focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
@@ -269,10 +285,18 @@ impl Workspace {
             deafened: false,
             removed_notice: None,
             typing_dirty: false,
+            voice_error: None,
             last_typing_sent: None,
             links: HashMap::new(),
             last_activity: std::time::Instant::now(),
             idle: false,
+            voice: None,
+            voice_screen: false,
+            speaking: HashSet::new(),
+            receiving: HashSet::new(),
+            transmitting: false,
+            input_db: -90.,
+            ptt_down: false,
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -304,6 +328,7 @@ impl Workspace {
             unread: HashSet::new(),
             mentions: HashMap::new(),
             online: HashMap::new(),
+            voice: HashMap::new(),
             typing: HashMap::new(),
             roles: snap.members.iter().map(|m| (m.id, m.role)).collect(),
             my_role: snap.my_role,
@@ -530,6 +555,18 @@ impl Workspace {
                     // Dev hook for screenshots: BUDZ_OPEN=settings|relays|invite|onboarding
                     match std::env::var("BUDZ_OPEN").as_deref() {
                         Ok("settings") => self.overlay = Overlay::Settings(SettingsTab::Appearance),
+                        Ok("audio") => self.overlay = Overlay::Settings(SettingsTab::Audio),
+                        Ok("voice") => {
+                            let room = self.space(first).and_then(|s| {
+                                s.rooms
+                                    .iter()
+                                    .find(|r| r.kind == RoomKind::Voice)
+                                    .map(|r| r.id.clone())
+                            });
+                            if let Some(room) = room {
+                                self.join_voice(first, room, cx);
+                            }
+                        }
                         Ok("relays") => self.overlay = Overlay::Settings(SettingsTab::Relays),
                         Ok("invite") => self.open_invite(cx),
                         Ok("onboarding") => self.open_onboarding(Step::Choose, true, window, cx),
@@ -582,6 +619,9 @@ impl Workspace {
             }
             ServiceEvent::Core(ev) => {
                 self.on_core(ev);
+                if let Some(e) = self.voice_error.take() {
+                    self.toast(ToastKind::Err, format!("Voice: {e}"), cx);
+                }
                 if let Some(name) = self.removed_notice.take() {
                     self.toast(ToastKind::Err, format!("You were removed from {name}"), cx);
                 }
@@ -670,6 +710,23 @@ impl Workspace {
                         .insert(peer, std::time::Instant::now());
                 }
                 self.typing_dirty = true;
+            }
+            CoreEvent::Voice { space, peer, state } => self.on_voice_state(space, peer, state),
+            CoreEvent::VoiceLevels {
+                transmitting,
+                input_db,
+                speaking,
+                receiving,
+            } => {
+                self.transmitting = transmitting;
+                self.input_db = input_db;
+                self.speaking = speaking.into_iter().collect();
+                self.receiving = receiving.into_iter().collect();
+            }
+            CoreEvent::VoiceError { message } => {
+                self.voice = None;
+                self.voice_screen = false;
+                self.voice_error = Some(message);
             }
             CoreEvent::Links { links } => {
                 self.links = links.into_iter().map(|l| (l.peer, l)).collect();
@@ -1082,39 +1139,18 @@ impl Workspace {
                     })
                     .on_click(cx.listener(move |this, _, w, cx| {
                         this.overlay = Overlay::None;
+                        this.voice_screen = false;
                         this.select_room(id.clone(), w, cx)
                     })),
             );
         }
 
         rooms = rooms.child(section("VOICE", 16., None));
-        for r in space.rooms.iter().filter(|r| r.kind == RoomKind::Voice) {
-            rooms = rooms.child(
-                div()
-                    .id(SharedString::from(format!("voice-{}", r.id)))
-                    .h(px(28.))
-                    .px(px(8.))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .rounded(px(6.))
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::MEDIUM)
-                    .text_color(t.text3)
-                    .child(icon("volume-2", 15., t.text3))
-                    .child(div().flex_1().child(r.name.clone()))
-                    .child(
-                        div()
-                            .font_family("JetBrains Mono")
-                            .text_size(px(10.))
-                            .text_color(t.text3)
-                            .child("soon"),
-                    ),
-            );
-        }
+        rooms = rooms.children(self.render_voice_rooms(t, space, cx));
 
-        col.child(rooms).child(self.render_user_panel(t, cx))
+        col.child(rooms)
+            .children(self.render_voice_bar(t, cx))
+            .child(self.render_user_panel(t, cx))
     }
 
     fn prompt_new_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1190,6 +1226,7 @@ impl Workspace {
                     } else {
                         this.muted = !this.muted;
                     }
+                    this.send_voice_flags();
                     cx.notify();
                 })),
             )
@@ -1211,6 +1248,7 @@ impl Workspace {
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.deafened = !this.deafened;
+                    this.send_voice_flags();
                     cx.notify();
                 })),
             )
@@ -1226,7 +1264,17 @@ impl Workspace {
 
     // ── main column ──────────────────────────────────────────
 
-    fn render_main(&self, t: &Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_main(&self, t: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let on_voice_space = self
+            .voice
+            .as_ref()
+            .is_some_and(|(s, _)| Some(*s) == self.active_space);
+        if self.voice_screen
+            && on_voice_space
+            && let Some(screen) = self.render_voice_screen(t, window, cx)
+        {
+            return screen;
+        }
         let show_members =
             self.prefs.members_open && window.viewport_size().width >= px(MEMBERS_MIN_WIDTH);
         let room = self
@@ -1427,6 +1475,7 @@ impl Workspace {
             .bg(t.bg2)
             .child(chat)
             .when(show_members, |d| d.child(self.render_members(t, cx)))
+            .into_any_element()
     }
 
     /// Fixed 22px row above the composer (SPEC §4.9).
@@ -2126,6 +2175,13 @@ impl Workspace {
                     .child(section_label(t, "SETTINGS")),
             )
             .child(nav_item(
+                "tab-audio",
+                "mic",
+                "Audio",
+                SettingsTab::Audio,
+                cx,
+            ))
+            .child(nav_item(
                 "tab-relays",
                 "radio-tower",
                 "Relays",
@@ -2155,6 +2211,7 @@ impl Workspace {
             );
 
         let content = match tab {
+            SettingsTab::Audio => self.render_audio_settings(t, cx),
             SettingsTab::Relays => self.render_relays(t, window, cx).into_any_element(),
             SettingsTab::Appearance => self.render_appearance(t, cx).into_any_element(),
         };
@@ -2650,7 +2707,19 @@ impl Render for Workspace {
             .key_context("Workspace")
             .track_focus(&self.focus)
             .on_mouse_move(cx.listener(|this, _, _, _| this.mark_active()))
-            .capture_key_down(cx.listener(|this, _, _, _| this.mark_active()))
+            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
+                this.mark_active();
+                let typing = this.composer.read(cx).is_focused(window)
+                    || this.relay_input.read(cx).is_focused(window);
+                if ev.keystroke.key == "v" && !typing && !ev.is_held {
+                    this.set_ptt(true, cx);
+                }
+            }))
+            .capture_key_up(cx.listener(|this, ev: &gpui::KeyUpEvent, _, cx| {
+                if ev.keystroke.key == "v" {
+                    this.set_ptt(false, cx);
+                }
+            }))
             .on_action(cx.listener(Self::dismiss))
             .relative()
             .size_full()

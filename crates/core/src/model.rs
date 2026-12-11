@@ -1,6 +1,6 @@
 //! Plain data handed to the UI.
 
-pub use budz_proto::{Role, RoomKind, Status};
+pub use budz_proto::{Role, RoomKind, Status, VoiceState};
 use iroh::{EndpointId, RelayUrl};
 use iroh_gossip::TopicId;
 use ulid::Ulid;
@@ -93,6 +93,24 @@ pub enum CoreEvent {
         space: SpaceId,
         room: String,
         peer: EndpointId,
+    },
+    /// A member joined, left or changed state in a voice room (`None` = left voice).
+    Voice {
+        space: SpaceId,
+        peer: EndpointId,
+        state: Option<VoiceState>,
+    },
+    /// Live audio levels while we're in voice (~10 per second).
+    VoiceLevels {
+        transmitting: bool,
+        input_db: f32,
+        speaking: Vec<EndpointId>,
+        /// Peers whose audio is arriving.
+        receiving: Vec<EndpointId>,
+    },
+    /// Our voice session ended unexpectedly (e.g. no microphone).
+    VoiceError {
+        message: String,
     },
     /// How we currently reach each connected peer.
     Links {

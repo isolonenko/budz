@@ -15,6 +15,8 @@ pub const WIRE_VERSION: u8 = 3;
 pub const SYNC_ALPN: &[u8] = b"budz/sync/2";
 /// ALPN for redeeming an invite. The only protocol non-members may speak.
 pub const JOIN_ALPN: &[u8] = b"budz/join/1";
+/// ALPN for voice: a [`VoiceHello`] on a stream, then Opus in QUIC datagrams.
+pub const VOICE_ALPN: &[u8] = b"budz/voice/1";
 
 /// A message broadcast on a space's gossip topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +107,22 @@ pub struct PresenceInfo {
     pub name: String,
     pub hue: u16,
     pub status: Status,
+    /// The voice room we're in, if any.
+    pub voice: Option<VoiceState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VoiceState {
+    pub room: String,
+    pub muted: bool,
+    pub deafened: bool,
+}
+
+/// First message on a voice connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceHello {
+    pub topic: [u8; 32],
+    pub room: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -202,6 +220,7 @@ impl Wire for Payload {}
 impl Wire for Content {}
 impl Wire for PresenceInfo {}
 impl Wire for Signal {}
+impl Wire for VoiceHello {}
 impl Wire for SyncRequest {}
 impl Wire for SyncResponse {}
 impl Wire for JoinRequest {}

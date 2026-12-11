@@ -67,6 +67,7 @@ async fn main() -> anyhow::Result<()> {
     });
 
     let mut current: Option<(SpaceId, String)> = None;
+    let mut voice_room: Option<String> = None;
     let mut cmd = args.cmd;
     loop {
         tokio::select! {
@@ -79,7 +80,11 @@ async fn main() -> anyhow::Result<()> {
                             println!("> stored space: {} ({} rooms)", s.info.name, s.rooms.len());
                         }
                         if let Some(first) = spaces.first() {
+                            voice_room = first.rooms.iter().find(|r| r.kind == RoomKind::Voice).map(|r| r.id.clone());
                             select_general(&svc, &mut current, first.info.id, &first.rooms);
+                        }
+                        if let Ok(db) = std::env::var("BUDZ_VA_DB") {
+                            svc.send(Command::InputMode(budz_core::InputMode::VoiceActivity { threshold_db: db.parse().unwrap_or(-40.0) }));
                         }
                         match cmd.take() {
                             Some(Cmd::Create { name }) => svc.send(Command::CreateSpace { name }),
@@ -99,7 +104,14 @@ async fn main() -> anyhow::Result<()> {
                             println!("[history] {who}: {}", m.text);
                         }
                     }
-                    ServiceEvent::Core(ev) => print_core(ev, &mut current, &svc),
+                    ServiceEvent::Core(ev) => {
+                        if let CoreEvent::RoomCreated { room, .. } = &ev
+                            && room.kind == RoomKind::Voice
+                        {
+                            voice_room.get_or_insert(room.id.clone());
+                        }
+                        print_core(ev, &mut current, &svc)
+                    }
                     ServiceEvent::Error(e) => println!("> error: {e}"),
                     ServiceEvent::Fatal(e) => {
                         println!("> fatal: {e}");
@@ -113,6 +125,12 @@ async fn main() -> anyhow::Result<()> {
                 match &current {
                     Some((space, room)) if text == "/typing" => svc.send(Command::Typing { space: *space, room: room.clone() }),
                     Some(_) if text == "/idle" => svc.send(Command::SetIdle(true)),
+                    Some((space, _)) if text == "/voice" => {
+                        if let Some(room) = &voice_room {
+                            svc.send(Command::JoinVoice { space: *space, room: room.clone() });
+                        }
+                    }
+                    Some(_) if text == "/leave" => svc.send(Command::LeaveVoice),
                     Some((space, room)) if !text.is_empty() => svc.send(Command::SendChat {
                         space: *space,
                         room: room.clone(),
@@ -180,6 +198,24 @@ fn print_core(
             println!("> {} is {status:?}", peer.fmt_short())
         }
         CoreEvent::Typing { .. } => {}
+        CoreEvent::Voice { peer, state, .. } => println!("> {} voice: {state:?}", peer.fmt_short()),
+        CoreEvent::VoiceLevels {
+            transmitting,
+            receiving,
+            input_db,
+            ..
+        } => {
+            if transmitting || !receiving.is_empty() {
+                println!(
+                    "> voice: mic {input_db:.0} dB, sending {transmitting}, receiving from {:?}",
+                    receiving
+                        .iter()
+                        .map(|p| p.fmt_short().to_string())
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+        CoreEvent::VoiceError { message } => println!("> voice error: {message}"),
         CoreEvent::Links { links } => {
             for l in links {
                 println!(

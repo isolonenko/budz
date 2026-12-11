@@ -50,6 +50,22 @@ pub enum Command {
         room: String,
     },
     SetIdle(bool),
+    JoinVoice {
+        space: SpaceId,
+        room: String,
+    },
+    LeaveVoice,
+    VoiceFlags {
+        muted: bool,
+        deafened: bool,
+    },
+    /// Push-to-talk key held / released.
+    Ptt(bool),
+    InputMode(crate::InputMode),
+    AudioProcessing {
+        echo_cancellation: bool,
+        noise_suppression: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -218,6 +234,21 @@ async fn handle(
             space(node, id)?.typing(&room).await?;
         }
         Command::SetIdle(idle) => node.set_idle(idle).await,
+        Command::JoinVoice { space, room } => {
+            if let Err(e) = node.join_voice(space, &room).await {
+                let _ = out.send(ServiceEvent::Core(CoreEvent::VoiceError {
+                    message: format!("{e:#}"),
+                }));
+            }
+        }
+        Command::LeaveVoice => node.leave_voice().await,
+        Command::VoiceFlags { muted, deafened } => node.set_voice_flags(muted, deafened).await,
+        Command::Ptt(down) => node.set_ptt(down),
+        Command::InputMode(mode) => node.set_input_mode(mode),
+        Command::AudioProcessing {
+            echo_cancellation,
+            noise_suppression,
+        } => node.set_audio_processing(echo_cancellation, noise_suppression),
     }
     Ok(())
 }

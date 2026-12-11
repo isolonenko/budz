@@ -16,7 +16,7 @@ Private voice + text chat for a small group of friends. Desktop only. No account
 | `proto` | Wire types (`Payload`, `Signed`), postcard encoding, `WIRE_VERSION` | M0 |
 | `core` | Identity, node, spaces, gossip, tickets, membership, crypto, storage, sync | M1.5 |
 | `relay` | iroh-relay server; later TLS/ACME, member allowlist, always-on member, SFU | M0 (dev HTTP only) |
-| `voice` | cpal → webrtc-audio-processing (AEC/NS/AGC) → Opus → QUIC datagrams → jitter buffer | M3 |
+| `voice` | cpal → sonora (WebRTC AEC3/NS/AGC2, pure Rust) → VAD gate → opus-pure → packets; jitter buffer → decode/PLC → mix | M3 |
 | `app` | GPUI desktop client (own widgets; gpui-component targets the `gpui-pre` fork) | M1 |
 
 ## Data model
@@ -43,9 +43,12 @@ iroh-docs was rejected for now: its latest release pins older iroh-gossip/blobs 
 
 ## Voice
 
-- Full mesh of direct iroh connections, ALPN `budz/voice/1`, Opus 20 ms frames as QUIC datagrams. Frame header carries a speaking flag.
-- Mesh is fine up to ~6 people. Beyond that, SFU mode in `relay` forwards datagrams without decoding.
-- Echo cancellation is mandatory (cpal gives raw audio).
+- **Audio stack, all pure Rust:** cpal for devices (device-default buffer sizes; Bluetooth headsets reject fixed large buffers), sonora (port of WebRTC audio processing: AEC3, noise suppression, AGC2), opus-pure (32 kbps VoIP, in-band FEC). 10 ms processing blocks at 48 kHz mono, 20 ms Opus frames.
+- **Gate:** voice activity (threshold in dBFS, 300 ms hangover) or push-to-talk. PTT works while the window is focused; a global hotkey would steal the key from other apps, so background PTT is *planned* (needs a modifier combo or mouse button).
+- **Transport:** members in the same voice room open a `budz/voice/1` connection (lower key dials). Opus packets travel as QUIC datagrams on that PQ-encrypted connection: `seq u32 | flags u8 | opus`. Voice connections are member-gated.
+- **Roster:** each member's voice room, mute and deafen travel in the encrypted presence, re-announced on change.
+- **Receive:** per-peer jitter buffer (60 ms target), Opus loss concealment, mixed and fed to the echo canceller as the render reference.
+- **Mesh** is fine up to ~6 people; SFU mode in `relay` (forwarding datagrams without decoding) is planned for M6.
 
 ## GPUI ↔ core boundary
 
@@ -75,7 +78,7 @@ Developed on macOS. Every dependency supports Windows and Linux (X11/Wayland), b
 - [x] **M1** — GPUI text chat: spaces, rooms, invites, persistent history, catch-up sync
 - [x] **M1.5** — identity in keychain, signed membership, invites, E2E encryption, post-quantum key exchange and key wrapping (see SECURITY.md)
 - [x] **M2** — presence (online/idle/offline heartbeats), typing, join/leave sounds, direct-vs-relay badge with RTT
-- [ ] **M3** — 1:1 voice with AEC, mute/deafen, push-to-talk
+- [x] **M3** — voice rooms with AEC/NS/AGC, voice activity or push-to-talk, mute/deafen, voice screen and Audio settings (mesh-ready)
 - [ ] **M4** — mesh voice ≤6, speaking indicator, per-user volume
 - [ ] **M5** — attachments, relay TLS + `install.sh`, relay rotation, always-on member
 - [ ] **M6** — SFU mode, Telegram notification bot
