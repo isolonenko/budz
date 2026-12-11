@@ -245,6 +245,10 @@ fn print_core(
             )
         }
         CoreEvent::ScreenFrame { .. } => {}
+        CoreEvent::Activity { peer, game, .. } => match game {
+            Some(g) => println!("> {} is playing {g}", peer.fmt_short()),
+            None => println!("> {} stopped playing", peer.fmt_short()),
+        },
         CoreEvent::DmInvite { from, .. } => println!("> {} opened a DM", from.fmt_short()),
         CoreEvent::ScreenEnded { .. } => println!("> screen share ended"),
         CoreEvent::ReactionsChanged { reactions, .. } => {

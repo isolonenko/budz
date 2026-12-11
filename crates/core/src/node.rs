@@ -95,6 +95,8 @@ struct Inner {
     rt: Mutex<HashMap<SpaceId, SpaceRt>>,
     /// Encrypted attachment blobs (`blobs/`) and decrypted copies for display (`files/`).
     files_dir: PathBuf,
+    /// The game we're sharing that we play, if any.
+    activity: Mutex<Option<String>>,
     /// Our ongoing screen share, if any.
     screen: Mutex<Option<screen::Sharing>>,
     /// The screen we're watching (the receiving task).
@@ -214,6 +216,7 @@ impl Node {
             this: std::sync::OnceLock::new(),
             keep_files: std::sync::atomic::AtomicBool::new(false),
             screen: Mutex::new(None),
+            activity: Mutex::new(None),
             watching: Mutex::new(None),
             new_files: tokio::sync::Notify::new(),
             voice: Mutex::new(None),
@@ -739,6 +742,22 @@ impl Node {
         Ok(Some(space.id()))
     }
 
+    /// Shares (or clears) what we're playing with every space.
+    pub async fn set_activity(&self, game: Option<String>) {
+        let game = game
+            .map(|g| g.trim().chars().take(64).collect::<String>())
+            .filter(|g| !g.is_empty());
+        let changed = {
+            let mut cur = self.inner.activity.lock().unwrap();
+            let changed = *cur != game;
+            *cur = game;
+            changed
+        };
+        if changed {
+            self.inner.announce_activity(true).await;
+        }
+    }
+
     /// Keep an encrypted copy of every attachment in every space, fetching new
     /// ones as they arrive and retrying missing ones every few minutes. Meant for
     /// an always-on member, so files stay available while everyone else is offline.
@@ -826,6 +845,7 @@ async fn heartbeat(inner: std::sync::Weak<Inner>) {
         if n.is_multiple_of(ANNOUNCE_EVERY) {
             inner.announce_all().await;
             inner.reannounce_screen().await;
+            inner.announce_activity(false).await;
         }
         n = n.wrapping_add(1);
         let expired: Vec<(SpaceId, EndpointId)> = {
@@ -1107,6 +1127,27 @@ impl Inner {
         Some(self.sign(&payload))
     }
 
+    /// Signals our activity to every space; `force` also sends "stopped".
+    async fn announce_activity(&self, force: bool) {
+        let game = self.activity.lock().unwrap().clone();
+        if game.is_none() && !force {
+            return;
+        }
+        let signal = Signal::Activity { game }.encode();
+        let spaces: Vec<(TopicId, GossipSender)> = self
+            .spaces
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(t, s)| (*t, s.sender.clone()))
+            .collect();
+        for (topic, sender) in spaces {
+            if let Some(bytes) = self.seal_ephemeral(topic, b"signal", &signal) {
+                let _ = sender.broadcast(bytes.into()).await;
+            }
+        }
+    }
+
     async fn announce_all(&self) {
         let spaces: Vec<Space> = self.spaces.lock().unwrap().values().cloned().collect();
         for space in spaces {
@@ -1245,6 +1286,17 @@ impl Inner {
                             space: topic,
                             room,
                             peer: author,
+                        })
+                        .await;
+                    }
+                    Signal::Activity { game } => {
+                        let game = game
+                            .filter(|g| !g.trim().is_empty())
+                            .map(|g| g.chars().take(64).collect());
+                        self.emit(CoreEvent::Activity {
+                            space: topic,
+                            peer: author,
+                            game,
                         })
                         .await;
                     }

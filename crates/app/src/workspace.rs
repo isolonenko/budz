@@ -37,6 +37,8 @@ use crate::{
 mod backup_ui;
 #[path = "files_ui.rs"]
 mod files_ui;
+#[path = "games.rs"]
+mod games;
 #[path = "screen_ui.rs"]
 mod screen_ui;
 #[path = "search_ui.rs"]
@@ -229,6 +231,8 @@ pub struct Workspace {
     /// Global push-to-talk / mute / deafen shortcuts.
     shortcuts: shortcuts::Shortcuts,
     search: search_ui::SearchState,
+    /// Now playing: ours and friends'.
+    games: games::GamesState,
     search_input: Entity<TextInput>,
     /// Screen sharing: ours, who's live, and the one we watch.
     screen: screen_ui::ScreenState,
@@ -476,6 +480,7 @@ impl Workspace {
             shortcuts: shortcuts::Shortcuts::new(),
             screen: Default::default(),
             search: Default::default(),
+            games: Default::default(),
             search_input,
             muted_rooms,
             window_active: true,
@@ -1293,6 +1298,7 @@ impl Workspace {
                 room,
                 on,
             } => self.on_screen_share(space, peer, room, on, cx),
+            CoreEvent::Activity { space, peer, game } => self.on_activity(space, peer, game, cx),
             CoreEvent::ScreenFrame { peer, jpeg } => self.on_screen_frame(peer, jpeg, cx),
             CoreEvent::ScreenEnded { peer, reason } => self.on_screen_ended(peer, reason, cx),
             CoreEvent::MessageEdited { space, id, text } => {
@@ -1356,6 +1362,9 @@ impl Workspace {
                 peer,
                 status,
             } => {
+                if status == budz_core::Status::Offline {
+                    self.on_activity(space, peer, None, cx);
+                }
                 if status == budz_core::Status::Offline && self.screen.is_live(space, &peer) {
                     self.on_screen_share(space, peer, String::new(), false, cx);
                 }
@@ -1948,6 +1957,7 @@ impl Workspace {
         rooms = rooms.children(self.render_voice_rooms(t, space, cx));
 
         col.child(rooms)
+            .children(self.render_game_prompt(t, cx))
             .children(self.render_voice_bar(t, cx))
             .child(self.render_user_panel(t, cx))
             .child(self.resize_handle(t, Edge::Sidebar, cx))
@@ -2005,13 +2015,15 @@ impl Workspace {
                             .text_ellipsis()
                             .child(self.my_name.clone()),
                     )
-                    .child(
-                        div()
+                    .child(match &self.games.sharing {
+                        Some(g) => games::playing_line(t, g).into_any_element(),
+                        None => div()
                             .font_family("JetBrains Mono")
                             .text_size(px(10.))
                             .text_color(t.text3)
-                            .child(self.me.as_ref().map(short_id).unwrap_or_default()),
-                    ),
+                            .child(self.me.as_ref().map(short_id).unwrap_or_default())
+                            .into_any_element(),
+                    }),
             )
             .child(
                 icon_button(
@@ -2719,11 +2731,21 @@ impl Workspace {
                     div()
                         .flex_1()
                         .min_w(px(0.))
-                        .text_size(px(13.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(if on { t.text } else { t.text3 })
-                        .text_ellipsis()
-                        .child(r.name),
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(if on { t.text } else { t.text3 })
+                                .text_ellipsis()
+                                .child(r.name),
+                        )
+                        .children(
+                            self.playing(space_id, &r.id)
+                                .filter(|_| on)
+                                .map(|g| games::playing_line(t, g)),
+                        ),
                 )
                 .children(caption.map(|c| div().text_size(px(11.)).text_color(t.text3).child(c)))
                 .on_mouse_down(

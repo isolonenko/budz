@@ -120,6 +120,7 @@ impl Root {
         Screen::Main(cx.new(|cx| {
             let mut ws = Workspace::new(svc, events, profile, name, hue, window, cx);
             ws.start_shortcuts(cx);
+            ws.start_game_detection(cx);
             ws
         }))
     }

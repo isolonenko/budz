@@ -44,6 +44,11 @@ pub enum Signal {
         room: String,
         on: bool,
     },
+    /// The game someone chose to share that they're playing, or `None` when
+    /// they stop (repeated with presence while playing).
+    Activity {
+        game: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

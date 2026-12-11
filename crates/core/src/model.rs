@@ -134,6 +134,12 @@ pub enum CoreEvent {
         id: Ulid,
         text: String,
     },
+    /// What a member is playing (only when they chose to share it).
+    Activity {
+        space: SpaceId,
+        peer: EndpointId,
+        game: Option<String>,
+    },
     /// A member started (`on`) or stopped sharing their screen.
     ScreenShare {
         space: SpaceId,

@@ -82,6 +82,8 @@ pub enum Command {
         via: SpaceId,
         peer: crate::EndpointId,
     },
+    /// Share what we're playing (`None` stops).
+    SetActivity(Option<String>),
     StartScreen {
         space: SpaceId,
         room: String,
@@ -408,6 +410,7 @@ async fn handle(
             }
             let _ = out.send(ServiceEvent::DmReady { space });
         }
+        Command::SetActivity(game) => node.set_activity(game).await,
         Command::StartScreen { space, room } => node.start_screen(space, &room).await?,
         Command::StopScreen => node.stop_screen().await,
         Command::ScreenFrame(jpeg) => node.screen_frame(jpeg),
