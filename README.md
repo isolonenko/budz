@@ -17,6 +17,11 @@ Data lives in `~/Library/Application Support/dev.budz.budz` by default.
 
 Shaders compile at runtime (`runtime_shaders`), so the Xcode Metal Toolchain isn't required.
 
+## Linux
+
+Linux builds (AppImage, .deb, Arch) need a 2024 or newer distro: Ubuntu 24.04+,
+Debian 13, Fedora 40+, Arch/Omarchy. Screen sharing uses PipeWire.
+
 ## Run your own relay
 
 On a Linux VPS (x86_64 or arm64, systemd) with a DNS name pointing at it and
