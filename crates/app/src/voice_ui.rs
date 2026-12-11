@@ -834,7 +834,7 @@ impl Workspace {
                     )
             };
 
-        let in_voice = self.voice.is_some();
+        let in_voice = self.voice.is_some() || self.mic_test.is_some();
         let lit = if in_voice {
             (((self.input_db - METER_MIN_DB) / -METER_MIN_DB) * METER_SEGMENTS as f32)
                 .clamp(0., METER_SEGMENTS as f32) as usize
@@ -888,7 +888,7 @@ impl Workspace {
         }
 
         let status = match (p.push_to_talk, in_voice, self.transmitting) {
-            (_, false, _) => ("Join a voice room to see your level".to_owned(), t.text3),
+            (_, false, _) => ("Starting microphone…".to_owned(), t.text3),
             (_, true, true) => ("Sending".to_owned(), t.accent_text),
             (true, true, false) => ("Hold V to send".to_owned(), t.text3),
             (false, true, false) => ("Below threshold".to_owned(), t.text3),
@@ -982,10 +982,12 @@ impl Workspace {
                         d.child(
                             div()
                                 .flex()
+                                .flex_wrap()
                                 .gap(px(4.))
                                 .text_size(px(12.))
                                 .text_color(t.text3)
-                                .child("Click the meter to set the threshold. Quieter sound isn't sent. Threshold")
+                                .child(if self.input_speech { "Speech detected." } else { "Listening for speech." })
+                                .child("Click the meter to set the minimum loudness. Only speech above it is sent. Threshold")
                                 .child(
                                     div()
                                         .font_family("JetBrains Mono")

@@ -172,6 +172,11 @@ pub struct Workspace {
     ptt_down: bool,
     /// Per-member playback volume (percent) and mute-for-me, persisted in prefs.
     peer_mix: HashMap<EndpointId, (u16, bool)>,
+    /// Mic test while Settings › Audio is open outside voice: engine + its packet
+    /// receiver (kept alive, drained; dropping it would stop the engine).
+    mic_test: Option<(budz_core::voice::Engine, std::sync::mpsc::Receiver<Vec<u8>>)>,
+    mic_test_starting: bool,
+    input_speech: bool,
     /// Last backup code produced this session (shown masked).
     backup_text: Option<String>,
     backup_revealed: bool,
@@ -253,6 +258,19 @@ impl Workspace {
                     }
                 });
                 if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        // Mic test pump: runs the meter in Settings › Audio when not in voice.
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                if this.update(cx, |this, cx| this.tick_mic_test(cx)).is_err() {
                     break;
                 }
             }
@@ -351,6 +369,9 @@ impl Workspace {
             update: None,
             peer_mix,
             backup_text: None,
+            mic_test: None,
+            mic_test_starting: false,
+            input_speech: false,
             backup_revealed: false,
             focus: cx.focus_handle(),
             _subs: subs,
@@ -475,6 +496,51 @@ impl Workspace {
             muted,
         });
         cx.notify();
+    }
+
+    fn tick_mic_test(&mut self, cx: &mut Context<Self>) {
+        let wanted =
+            matches!(self.overlay, Overlay::Settings(SettingsTab::Audio)) && self.voice.is_none();
+        if !wanted {
+            if self.mic_test.take().is_some() {
+                self.input_db = -90.;
+                self.input_speech = false;
+                self.transmitting = false;
+                cx.notify();
+            }
+            return;
+        }
+        if let Some((engine, packets)) = &self.mic_test {
+            while packets.try_recv().is_ok() {}
+            engine.set_mode(self.prefs.input_mode());
+            let levels = engine.levels();
+            self.input_db = levels.input_db;
+            self.input_speech = levels.speech;
+            self.transmitting = levels.transmitting;
+            cx.notify();
+        } else if !self.mic_test_starting {
+            self.mic_test_starting = true;
+            let p = self.prefs;
+            let cfg = budz_core::voice::EngineConfig {
+                mode: p.input_mode(),
+                echo_cancellation: p.echo_cancellation,
+                noise_suppression: p.noise_suppression,
+            };
+            cx.spawn(async move |this, cx| {
+                let started = cx
+                    .background_executor()
+                    .spawn(async move { budz_core::voice::Engine::start(cfg) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    this.mic_test_starting = false;
+                    match started {
+                        Ok(test) => this.mic_test = Some(test),
+                        Err(e) => this.toast(ToastKind::Err, format!("Microphone: {e:#}"), cx),
+                    }
+                });
+            })
+            .detach();
+        }
     }
 
     fn mark_active(&mut self) {
@@ -816,6 +882,7 @@ impl Workspace {
             } => {
                 self.transmitting = transmitting;
                 self.input_db = input_db;
+                self.input_speech = transmitting;
                 self.speaking = speaking.into_iter().collect();
                 self.receiving = receiving.into_iter().collect();
             }

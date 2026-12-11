@@ -10,7 +10,7 @@ fn main() -> anyhow::Result<()> {
     let (ins, outs) = budz_voice::devices();
     println!("inputs: {ins:?}\noutputs: {outs:?}");
     let (engine, packets) = Engine::start(EngineConfig::default())?;
-    println!("speak now (voice activity gate at -40 dBFS)...");
+    println!("speak now (speech detection + -50 dBFS floor)...");
     let start = Instant::now();
     let mut last_print = Instant::now();
     while start.elapsed() < Duration::from_secs(15) {
@@ -19,7 +19,10 @@ fn main() -> anyhow::Result<()> {
         }
         if last_print.elapsed() > Duration::from_millis(500) {
             let l = engine.levels();
-            println!("mic {:6.1} dBFS  sending {}", l.input_db, l.transmitting);
+            println!(
+                "mic {:6.1} dBFS  speech {}  sending {}",
+                l.input_db, l.speech, l.transmitting
+            );
             last_print = Instant::now();
         }
         std::thread::sleep(Duration::from_millis(5));

@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 sonora = "0.3"
+sonora-agc2 = "0.3"
+sonora-simd = "0.3"
 opus-pure = "0.2"
 cpal = "0.18"
 rtrb = "0.4"

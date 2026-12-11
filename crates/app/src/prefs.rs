@@ -60,7 +60,7 @@ impl Prefs {
             va_threshold_db: p
                 .pref("va_threshold_db")
                 .and_then(|v| v.parse().ok())
-                .unwrap_or(-40.0),
+                .unwrap_or(-50.0),
             echo_cancellation: p.pref("echo_cancellation").as_deref() != Some("off"),
             noise_suppression: p.pref("noise_suppression").as_deref() != Some("off"),
         }

@@ -870,6 +870,8 @@ dependencies = [
  "opus-pure",
  "rtrb",
  "sonora",
+ "sonora-agc2",
+ "sonora-simd",
  "tracing",
 ]
 

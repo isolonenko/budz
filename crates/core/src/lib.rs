@@ -14,6 +14,7 @@ mod store;
 mod ticket;
 pub use budz_update as update;
 
+pub use budz_voice as voice;
 pub use budz_voice::{InputMode, default_devices};
 pub use identity::{Identity, Profile};
 pub use iroh::{EndpointId, RelayUrl};

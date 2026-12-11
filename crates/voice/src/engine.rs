@@ -17,7 +17,7 @@ use cpal::{
 use opus_pure::{Application, MAX_PACKET_BYTES, OpusDecoder, OpusEncoder};
 use sonora::{
     AudioProcessing, Config, StreamConfig as ApmStream,
-    config::{EchoCanceller, GainController2, NoiseSuppression},
+    config::{AdaptiveDigital, EchoCanceller, GainController2, NoiseSuppression},
 };
 
 use crate::{
@@ -27,9 +27,12 @@ use crate::{
     resample::Resampler,
 };
 
-/// Keep transmitting this long after the level drops below the threshold,
-/// so word endings aren't clipped.
-const HANGOVER: Duration = Duration::from_millis(300);
+/// Keep transmitting this long after speech stops, so word endings aren't clipped.
+const HANGOVER: Duration = Duration::from_millis(400);
+/// Smoothed speech probability (WebRTC RNN VAD) above which we treat it as speech.
+/// Smoothing over ~50 ms stops single-block false positives from opening the mic.
+const SPEECH_PROBABILITY: f32 = 0.6;
+const SPEECH_SMOOTHING: f32 = 0.25;
 /// Upper bound on queued playback audio before we drop to stay low-latency.
 const MAX_PLAYBACK_MS: usize = 80;
 /// Rough mic-to-speaker delay hint for the echo canceller.
@@ -56,7 +59,7 @@ impl Default for EngineConfig {
     fn default() -> Self {
         Self {
             mode: InputMode::VoiceActivity {
-                threshold_db: -40.0,
+                threshold_db: -50.0,
             },
             echo_cancellation: true,
             noise_suppression: true,
@@ -76,6 +79,8 @@ pub struct PeerLevel {
 pub struct Levels {
     /// Processed mic level in dBFS (for the settings meter).
     pub input_db: f32,
+    /// The speech detector currently hears speech.
+    pub speech: bool,
     /// Whether we're currently transmitting.
     pub transmitting: bool,
     pub peers: Vec<(PeerId, PeerLevel)>,
@@ -383,7 +388,12 @@ fn process(
         .config(Config {
             echo_canceller: cfg.echo_cancellation.then(EchoCanceller::default),
             noise_suppression: cfg.noise_suppression.then(NoiseSuppression::default),
-            gain_controller2: Some(GainController2::default()),
+            // Adaptive gain brings quiet microphones (common on Windows) up to a
+            // normal speech level, so one threshold works across devices.
+            gain_controller2: Some(GainController2 {
+                adaptive_digital: Some(AdaptiveDigital::default()),
+                ..Default::default()
+            }),
             ..Default::default()
         })
         .capture_config(ApmStream::new(SAMPLE_RATE, 1))
@@ -397,6 +407,13 @@ fn process(
     encoder.use_inband_fec = true;
     encoder.packet_loss_perc = 5;
 
+    let mut vad = sonora_agc2::vad_wrapper::VoiceActivityDetectorWrapper::new(
+        sonora_simd::detect_backend(),
+        SAMPLE_RATE as i32,
+    );
+    let mut vad_input = vec![0f32; BLOCK];
+    let mut speech = false;
+    let mut speech_avg = 0f32;
     let mut up = Resampler::new(in_rate, SAMPLE_RATE);
     let mut down = Resampler::new(SAMPLE_RATE, out_rate);
     let max_queued = out_rate as usize * MAX_PLAYBACK_MS / 1000;
@@ -430,13 +447,22 @@ fn process(
             apm.process_capture_f32(&[&block], &mut [&mut processed])
                 .map_err(|e| anyhow!("capture processing: {e:?}"))?;
             input_db = db(&processed);
+            // The RNN VAD works on 16-bit-scaled floats.
+            for (dst, src) in vad_input.iter_mut().zip(&processed) {
+                *dst = src * 32768.0;
+            }
+            let probability = vad.analyze(&vad_input);
+            speech_avg += SPEECH_SMOOTHING * (probability - speech_avg);
+            speech = speech_avg >= SPEECH_PROBABILITY;
 
             let muted =
                 shared.muted.load(Ordering::Relaxed) || shared.deafened.load(Ordering::Relaxed);
             let wants = match *shared.mode.lock().unwrap() {
                 InputMode::PushToTalk => shared.ptt.load(Ordering::Relaxed),
                 InputMode::VoiceActivity { threshold_db } => {
-                    if input_db >= threshold_db {
+                    // Speech, not just sound: the detector ignores keyboards and
+                    // fans, the threshold ignores faint voices in the background.
+                    if speech && input_db >= threshold_db {
                         last_voice = Instant::now();
                     }
                     last_voice.elapsed() < HANGOVER
@@ -530,6 +556,7 @@ fn process(
 
         *shared.levels.lock().unwrap() = Levels {
             input_db,
+            speech,
             transmitting,
             peers: peer_levels,
         };
