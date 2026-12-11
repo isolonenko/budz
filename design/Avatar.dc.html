@@ -1,0 +1,65 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<div style="position:relative; width:{{ w }}; height:{{ w }}; flex:none; opacity:{{ op }};">
+  <div style="width:100%; height:100%; box-sizing:border-box; border-radius:{{ r }}; background:{{ bg }}; color:{{ fg }}; font-size:{{ fs }}; font-weight:600; letter-spacing:0.02em; display:flex; align-items:center; justify-content:center; outline:{{ outline }}; outline-offset:2px; overflow:hidden; font-family:'Instrument Sans', system-ui, sans-serif; line-height:1;">
+    <sc-if value="{{ showInitials }}" hint-placeholder-val="{{ true }}"><span>{{ initials }}</span></sc-if>
+    <sc-if value="{{ showPattern }}" hint-placeholder-val="{{ false }}">
+      <div style="display:grid; grid-template-columns:repeat(4, 1fr); grid-template-rows:repeat(4, 1fr); width:64%; height:64%;">
+        <sc-for list="{{ cells }}" as="c" hint-placeholder-count="16"><div style="background:{{ c.bg }};"></div></sc-for>
+      </div>
+    </sc-if>
+  </div>
+  <sc-if value="{{ showBadge }}" hint-placeholder-val="{{ false }}">
+    <div style="position:absolute; right:{{ bOff }}; bottom:{{ bOff }}; width:{{ bs }}; height:{{ bs }}; border-radius:50%; background:var(--danger); color:#fff; display:flex; align-items:center; justify-content:center; box-shadow:0 0 0 2px {{ surface }}; font-size:{{ bfs }};"><i class="{{ badgeIcon }}"></i></div>
+  </sc-if>
+  <sc-if value="{{ showStatus }}" hint-placeholder-val="{{ false }}">
+    <div style="position:absolute; right:{{ sOff }}; bottom:{{ sOff }}; width:{{ ss }}; height:{{ ss }}; box-sizing:border-box; border-radius:50%; background:{{ statusBg }}; border:{{ statusBorder }}; box-shadow:0 0 0 2px {{ surface }};"></div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;$preview&quot;:{&quot;width&quot;:120,&quot;height&quot;:120},&quot;label&quot;:{&quot;editor&quot;:&quot;text&quot;,&quot;default&quot;:&quot;Tusker&quot;,&quot;tsType&quot;:&quot;string&quot;},&quot;hue&quot;:{&quot;editor&quot;:&quot;int&quot;,&quot;default&quot;:260,&quot;tsType&quot;:&quot;number&quot;},&quot;size&quot;:{&quot;editor&quot;:&quot;int&quot;,&quot;default&quot;:48,&quot;tsType&quot;:&quot;number&quot;},&quot;speaking&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;},&quot;muted&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;},&quot;deafened&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;},&quot;status&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;online&quot;,&quot;idle&quot;,&quot;offline&quot;],&quot;default&quot;:&quot;online&quot;,&quot;tsType&quot;:&quot;string&quot;},&quot;pattern&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;},&quot;surface&quot;:{&quot;editor&quot;:null,&quot;tsType&quot;:&quot;string&quot;},&quot;dim&quot;:{&quot;editor&quot;:&quot;boolean&quot;,&quot;default&quot;:false,&quot;tsType&quot;:&quot;boolean&quot;}}">
+class Component extends DCLogic {
+  renderVals() {
+    const p = this.props;
+    const s = Number(p.size) || 32;
+    const h = Number(p.hue) || 0;
+    const label = p.label || '?';
+    const initials = label.trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+    const pattern = p.pattern === true || p.pattern === 'true';
+    let seed = 7; for (const ch of label) seed = (seed * 31 + ch.charCodeAt(0)) >>> 0;
+    const cells = [];
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) {
+      const cc = c < 2 ? c : 3 - c;
+      cells.push({ bg: (seed >> (r * 2 + cc)) & 1 ? `oklch(0.9 0.07 ${h})` : 'transparent' });
+    }
+    const speaking = p.speaking === true || p.speaking === 'true';
+    const muted = p.muted === true || p.muted === 'true';
+    const deaf = p.deafened === true || p.deafened === 'true';
+    const status = p.status || null;
+    const bs = Math.max(12, Math.round(s * 0.42));
+    const ss = Math.max(8, Math.round(s * 0.32));
+    return {
+      w: s + 'px', r: Math.round(s * 0.28) + 'px', fs: Math.round(s * 0.4) + 'px',
+      bg: `oklch(0.58 0.1 ${h})`, fg: `oklch(0.97 0.02 ${h})`,
+      outline: speaking ? '2px solid var(--accent)' : '2px solid transparent',
+      initials, cells, showInitials: !pattern, showPattern: pattern,
+      showBadge: muted || deaf, badgeIcon: deaf ? 'icon-headphone-off' : 'icon-mic-off',
+      bs: bs + 'px', bfs: Math.round(bs * 0.62) + 'px', bOff: -Math.round(bs * 0.3) + 'px',
+      showStatus: !!status && !muted && !deaf, ss: ss + 'px', sOff: -Math.round(ss * 0.25) + 'px',
+      statusBg: status === 'online' ? 'var(--ok)' : status === 'idle' ? 'var(--bg-1)' : 'var(--bg-1)',
+      statusBorder: status === 'online' ? 'none' : status === 'idle' ? '2px solid var(--accent)' : '2px solid var(--text-3)',
+      surface: p.surface || 'var(--bg-1)',
+      op: p.dim ? 0.45 : 1,
+    };
+  }
+}
+</script>
+</body>
+</html>

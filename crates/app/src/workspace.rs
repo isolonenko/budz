@@ -1,41 +1,108 @@
-//! Main window: space rail | room sidebar | chat | members.
+//! Main window (SPEC §3–§5): titlebar · rail · sidebar · chat · members,
+//! plus onboarding/settings overlays, the invite modal and toasts.
 
-use std::collections::{HashMap, HashSet};
+use std::{
+    collections::{HashMap, HashSet},
+    rc::Rc,
+    time::Duration,
+};
 
 use budz_core::{
-    ChatMessage, CoreEvent, EndpointId, Room, RoomKind, SpaceId,
+    ChatMessage, CoreEvent, EndpointId, Profile, RelayUrl, Room, RoomKind, SpaceId,
     service::{Command, ServiceEvent, ServiceHandle, SpaceSnapshot},
 };
 use gpui::{
-    AnyElement, ClipboardItem, Context, Entity, Focusable, ListAlignment, ListState, SharedString,
-    Subscription, Window, div, list, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
+    ListAlignment, ListState, MouseButton, Rgba, SharedString, StyledText, Subscription, Window,
+    actions, div, list, prelude::*, px,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
 use crate::{
-    input::{Submit, TextInput},
-    theme,
+    components::{
+        AvatarOpts, IconState, Status, Variant, avatar, button, icon, icon_button, initials, logo,
+        section_label, segment, segmented, short_id, spinner, transparent,
+    },
+    input::{Changed, Submit, TextInput},
+    onboarding::{Onboarding, OnboardingEvent, Step, field},
+    prefs::{Density, Prefs},
+    theme::{self, Accent, ActiveTheme, Mode, Theme},
 };
+
+actions!(workspace, [Dismiss]);
+
+const TOAST_MS: u64 = 2600;
+const MEMBERS_MIN_WIDTH: f32 = 1100.;
+
+struct MemberInfo {
+    name: String,
+    hue: Option<u16>,
+}
 
 struct SpaceState {
     id: SpaceId,
     name: String,
     rooms: Vec<Room>,
+    last_room: Option<String>,
+    unread: HashSet<String>,
+    mentions: HashMap<String, u32>,
     online: HashSet<EndpointId>,
-    names: HashMap<EndpointId, String>,
+    members: HashMap<EndpointId, MemberInfo>,
 }
 
-#[derive(Clone, PartialEq)]
-enum Dialog {
-    CreateSpace,
-    JoinSpace,
-    CreateRoom,
-    Invite(String),
+impl SpaceState {
+    fn has_unread(&self) -> bool {
+        !self.unread.is_empty()
+    }
+
+    fn mention_count(&self) -> u32 {
+        self.mentions.values().sum()
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SettingsTab {
+    Relays,
+    Appearance,
+}
+
+enum Overlay {
+    None,
+    Onboarding(Entity<Onboarding>, #[allow(dead_code)] Subscription),
+    Settings(SettingsTab),
+}
+
+struct Invite {
+    space: SpaceId,
+    ticket: Option<String>,
+    copied: bool,
+}
+
+#[derive(Clone, Copy)]
+enum ToastKind {
+    Ok,
+    Info,
+    Err,
+}
+
+struct Toast {
+    id: u64,
+    kind: ToastKind,
+    text: String,
+}
+
+enum Conn {
+    Starting,
+    Ready,
+    Failed(String),
 }
 
 pub struct Workspace {
     svc: ServiceHandle,
+    profile: Rc<Profile>,
+    prefs: Prefs,
     my_name: String,
+    my_hue: u16,
     me: Option<EndpointId>,
     spaces: Vec<SpaceState>,
     active_space: Option<SpaceId>,
@@ -43,9 +110,16 @@ pub struct Workspace {
     messages: Vec<ChatMessage>,
     list: ListState,
     composer: Entity<TextInput>,
-    dialog: Option<Dialog>,
-    dialog_input: Entity<TextInput>,
-    status: Option<(String, bool)>,
+    relay_input: Entity<TextInput>,
+    overlay: Overlay,
+    invite: Option<Invite>,
+    open_invite_for_next_space: bool,
+    toasts: Vec<Toast>,
+    next_toast: u64,
+    conn: Conn,
+    muted: bool,
+    deafened: bool,
+    focus: FocusHandle,
     _subs: Vec<Subscription>,
 }
 
@@ -53,39 +127,54 @@ impl Workspace {
     pub fn new(
         svc: ServiceHandle,
         mut events: UnboundedReceiver<ServiceEvent>,
+        profile: Rc<Profile>,
         my_name: String,
+        my_hue: u16,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let composer = cx.new(|cx| TextInput::new("Message", cx));
-        let dialog_input = cx.new(|cx| TextInput::new("", cx));
+        let relay_input = cx.new(|cx| TextInput::new("https://relay.example.com", cx));
         let subs = vec![
             cx.subscribe_in(
                 &composer,
                 window,
                 |this: &mut Self, input, _: &Submit, window, cx| {
                     let text = input.read(cx).text().trim().to_owned();
-                    if let (false, Some(space), Some(room)) =
-                        (text.is_empty(), this.active_space, this.active_room.clone())
+                    let Some(space) = this.active_space else {
+                        return;
+                    };
+                    if let Some(name) = text.strip_prefix("/room ").map(str::trim) {
+                        if !name.is_empty() {
+                            this.svc.send(Command::CreateRoom {
+                                space,
+                                name: name.to_owned(),
+                                kind: RoomKind::Text,
+                            });
+                            input.update(cx, |i, cx| i.reset(window, cx));
+                        }
+                    } else if let (false, Some(room)) = (text.is_empty(), this.active_room.clone())
                     {
                         this.svc.send(Command::SendChat { space, room, text });
                         input.update(cx, |i, cx| i.reset(window, cx));
                     }
                 },
             ),
+            cx.subscribe(&composer, |_, _, _: &Changed, cx| cx.notify()),
+            cx.subscribe(&relay_input, |_, _, _: &Changed, cx| cx.notify()),
             cx.subscribe_in(
-                &dialog_input,
+                &relay_input,
                 window,
-                |this: &mut Self, _, _: &Submit, window, cx| {
-                    this.confirm_dialog(window, cx);
-                },
+                |this: &mut Self, _, _: &Submit, window, cx| this.add_relay(window, cx),
             ),
         ];
 
-        // Pump service events into the entity. tokio's mpsc works on any executor.
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             while let Some(ev) = events.recv().await {
-                if this.update(cx, |this, cx| this.on_event(ev, cx)).is_err() {
+                if this
+                    .update_in(cx, |this, window, cx| this.on_event(ev, window, cx))
+                    .is_err()
+                {
                     break;
                 }
             }
@@ -94,7 +183,10 @@ impl Workspace {
 
         Self {
             svc,
+            prefs: Prefs::load(&profile),
+            profile,
             my_name,
+            my_hue,
             me: None,
             spaces: Vec::new(),
             active_space: None,
@@ -102,12 +194,21 @@ impl Workspace {
             messages: Vec::new(),
             list: ListState::new(0, ListAlignment::Bottom, px(400.)),
             composer,
-            dialog: None,
-            dialog_input,
-            status: None,
+            relay_input,
+            overlay: Overlay::None,
+            invite: None,
+            open_invite_for_next_space: false,
+            toasts: Vec::new(),
+            next_toast: 0,
+            conn: Conn::Starting,
+            muted: false,
+            deafened: false,
+            focus: cx.focus_handle(),
             _subs: subs,
         }
     }
+
+    // ── state ────────────────────────────────────────────────
 
     fn space(&self, id: SpaceId) -> Option<&SpaceState> {
         self.spaces.iter().find(|s| s.id == id)
@@ -115,6 +216,10 @@ impl Workspace {
 
     fn space_mut(&mut self, id: SpaceId) -> Option<&mut SpaceState> {
         self.spaces.iter_mut().find(|s| s.id == id)
+    }
+
+    fn active(&self) -> Option<&SpaceState> {
+        self.active_space.and_then(|id| self.space(id))
     }
 
     fn add_space(&mut self, snap: SpaceSnapshot) {
@@ -125,52 +230,257 @@ impl Workspace {
             id: snap.info.id,
             name: snap.info.name,
             rooms: snap.rooms,
+            last_room: None,
+            unread: HashSet::new(),
+            mentions: HashMap::new(),
             online: HashSet::new(),
-            names: HashMap::new(),
+            members: snap
+                .members
+                .into_iter()
+                .map(|m| {
+                    (
+                        m.id,
+                        MemberInfo {
+                            name: m.name,
+                            hue: m.hue,
+                        },
+                    )
+                })
+                .collect(),
         });
     }
 
-    fn select_space(&mut self, id: SpaceId, cx: &mut Context<Self>) {
+    fn select_space(&mut self, id: SpaceId, window: &mut Window, cx: &mut Context<Self>) {
         self.active_space = Some(id);
         self.active_room = None;
         self.messages.clear();
         self.list.reset(0);
-        let first_text = self
-            .space(id)
-            .and_then(|s| s.rooms.iter().find(|r| r.kind == RoomKind::Text))
-            .map(|r| r.id.clone());
-        if let Some(room) = first_text {
-            self.select_room(room, cx);
+        if let Overlay::Settings(_) | Overlay::Onboarding(..) = self.overlay {
+            self.overlay = Overlay::None;
+        }
+        let room = self.space(id).and_then(|s| {
+            s.last_room.clone().or_else(|| {
+                s.rooms
+                    .iter()
+                    .find(|r| r.kind == RoomKind::Text)
+                    .map(|r| r.id.clone())
+            })
+        });
+        if let Some(room) = room {
+            self.select_room(room, window, cx);
         }
         cx.notify();
     }
 
-    fn select_room(&mut self, room: String, cx: &mut Context<Self>) {
+    fn select_room(&mut self, room: String, window: &mut Window, cx: &mut Context<Self>) {
         let Some(space) = self.active_space else {
             return;
         };
+        if let Some(s) = self.space_mut(space) {
+            s.unread.remove(&room);
+            s.mentions.remove(&room);
+            s.last_room = Some(room.clone());
+        }
+        let room_name = self
+            .space(space)
+            .and_then(|s| s.rooms.iter().find(|r| r.id == room))
+            .map(|r| r.name.clone())
+            .unwrap_or_default();
+        self.composer.update(cx, |i, _| {
+            i.set_placeholder(format!("Message #{room_name}"))
+        });
         self.active_room = Some(room.clone());
         self.messages.clear();
         self.list.reset(0);
         self.svc.send(Command::LoadHistory { space, room });
+        window.focus(&self.composer.focus_handle(cx), cx);
         cx.notify();
     }
 
-    fn on_event(&mut self, ev: ServiceEvent, cx: &mut Context<Self>) {
+    fn mentions_me(&self, text: &str) -> bool {
+        let needle = format!("@{}", self.my_name.to_lowercase());
+        text.to_lowercase().contains(&needle)
+    }
+
+    fn toast(&mut self, kind: ToastKind, text: impl Into<String>, cx: &mut Context<Self>) {
+        let id = self.next_toast;
+        self.next_toast += 1;
+        self.toasts.push(Toast {
+            id,
+            kind,
+            text: text.into(),
+        });
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(TOAST_MS))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.toasts.retain(|t| t.id != id);
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn open_onboarding(
+        &mut self,
+        step: Step,
+        cancellable: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.my_name.clone();
+        let hue = self.my_hue;
+        let entity = cx.new(|cx| Onboarding::new(step, name, hue, cancellable, window, cx));
+        let sub = cx.subscribe_in(
+            &entity,
+            window,
+            |this: &mut Self, ob, ev: &OnboardingEvent, window, cx| match ev {
+                OnboardingEvent::Create(name) => {
+                    this.open_invite_for_next_space = true;
+                    this.svc.send(Command::CreateSpace { name: name.clone() });
+                }
+                OnboardingEvent::Join(ticket) => {
+                    ob.update(cx, |o, cx| o.set_joining(true, cx));
+                    this.svc.send(Command::JoinSpace {
+                        ticket: ticket.clone(),
+                    });
+                }
+                OnboardingEvent::Cancel => {
+                    this.overlay = Overlay::None;
+                    window.focus(&this.composer.focus_handle(cx), cx);
+                    cx.notify();
+                }
+                OnboardingEvent::Named { .. } => {}
+            },
+        );
+        self.overlay = Overlay::Onboarding(entity, sub);
+        cx.notify();
+    }
+
+    fn open_invite(&mut self, cx: &mut Context<Self>) {
+        if let Some(space) = self.active_space {
+            self.invite = Some(Invite {
+                space,
+                ticket: None,
+                copied: false,
+            });
+            self.svc.send(Command::Ticket { space });
+            cx.notify();
+        }
+    }
+
+    fn copy_ticket(&mut self, cx: &mut Context<Self>) {
+        if let Some(inv) = &mut self.invite
+            && let Some(ticket) = &inv.ticket
+        {
+            cx.write_to_clipboard(ClipboardItem::new_string(ticket.clone()));
+            inv.copied = true;
+            self.toast(ToastKind::Ok, "Invite ticket copied", cx);
+        }
+    }
+
+    fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
+        if self.invite.take().is_some() {
+        } else if let Overlay::Settings(_) = self.overlay {
+            self.overlay = Overlay::None;
+        } else if matches!(self.overlay, Overlay::Onboarding(..)) && !self.spaces.is_empty() {
+            self.overlay = Overlay::None;
+        } else {
+            return;
+        }
+        window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn set_prefs(&mut self, prefs: Prefs, window: &mut Window, cx: &mut Context<Self>) {
+        self.prefs = prefs;
+        prefs.save(&self.profile);
+        apply_theme(&prefs, window, cx);
+        cx.notify();
+    }
+
+    fn add_relay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let raw = self.relay_input.read(cx).text().trim().to_owned();
+        let Some(url) = parse_relay(&raw) else { return };
+        let mut relays = self.profile.relays();
+        if !relays.contains(&url) {
+            relays.push(url);
+        }
+        match self.profile.set_relays(&relays) {
+            Ok(()) => {
+                self.relay_input.update(cx, |i, cx| i.reset(window, cx));
+                self.toast(
+                    ToastKind::Ok,
+                    "Relay saved. Restart GameBudz to connect.",
+                    cx,
+                );
+            }
+            Err(e) => self.toast(ToastKind::Err, format!("Saving relays failed: {e}"), cx),
+        }
+    }
+
+    fn remove_relay(&mut self, url: &RelayUrl, cx: &mut Context<Self>) {
+        let relays: Vec<_> = self
+            .profile
+            .relays()
+            .into_iter()
+            .filter(|r| r != url)
+            .collect();
+        match self.profile.set_relays(&relays) {
+            Ok(()) => self.toast(ToastKind::Info, "Relay removed", cx),
+            Err(e) => self.toast(ToastKind::Err, format!("Saving relays failed: {e}"), cx),
+        }
+    }
+
+    // ── events ───────────────────────────────────────────────
+
+    fn on_event(&mut self, ev: ServiceEvent, window: &mut Window, cx: &mut Context<Self>) {
         match ev {
             ServiceEvent::Ready { me, spaces } => {
                 self.me = Some(me);
+                self.conn = Conn::Ready;
                 for s in spaces {
                     self.add_space(s);
                 }
                 if let Some(first) = self.spaces.first().map(|s| s.id) {
-                    self.select_space(first, cx);
+                    self.select_space(first, window, cx);
+                    // Dev hook for screenshots: BUDZ_OPEN=settings|relays|invite|onboarding
+                    match std::env::var("BUDZ_OPEN").as_deref() {
+                        Ok("settings") => self.overlay = Overlay::Settings(SettingsTab::Appearance),
+                        Ok("relays") => self.overlay = Overlay::Settings(SettingsTab::Relays),
+                        Ok("invite") => self.open_invite(cx),
+                        Ok("onboarding") => self.open_onboarding(Step::Choose, true, window, cx),
+                        _ => {}
+                    }
+                } else {
+                    self.open_onboarding(Step::Choose, false, window, cx);
                 }
             }
             ServiceEvent::SpaceAdded(snap) => {
                 let id = snap.info.id;
+                let joined_name = snap.info.name.clone();
+                let was_joining = matches!(self.overlay, Overlay::Onboarding(..))
+                    && !self.open_invite_for_next_space;
                 self.add_space(snap);
-                self.select_space(id, cx);
+                self.overlay = Overlay::None;
+                self.select_space(id, window, cx);
+                if std::mem::take(&mut self.open_invite_for_next_space) {
+                    self.invite = Some(Invite {
+                        space: id,
+                        ticket: None,
+                        copied: false,
+                    });
+                    self.svc.send(Command::Ticket { space: id });
+                } else if was_joining {
+                    let label = if joined_name.is_empty() {
+                        "space".to_owned()
+                    } else {
+                        joined_name
+                    };
+                    self.toast(ToastKind::Ok, format!("Joined {label}"), cx);
+                }
             }
             ServiceEvent::History {
                 space,
@@ -182,43 +492,51 @@ impl Workspace {
                     self.list.reset(self.messages.len());
                 }
             }
-            ServiceEvent::Ticket { ticket, .. } => {
-                cx.write_to_clipboard(ClipboardItem::new_string(ticket.clone()));
-                self.dialog = Some(Dialog::Invite(ticket));
+            ServiceEvent::Ticket { space, ticket } => {
+                if let Some(inv) = &mut self.invite
+                    && inv.space == space
+                {
+                    inv.ticket = Some(ticket);
+                }
             }
-            ServiceEvent::Core(ev) => self.on_core(ev, cx),
-            ServiceEvent::Error(e) => self.status = Some((e, true)),
-            ServiceEvent::Fatal(e) => self.status = Some((format!("core stopped: {e}"), true)),
+            ServiceEvent::Core(ev) => self.on_core(ev),
+            ServiceEvent::Error(e) => {
+                if let Overlay::Onboarding(ob, _) = &self.overlay {
+                    ob.update(cx, |o, cx| o.set_joining(false, cx));
+                }
+                self.toast(ToastKind::Err, e, cx);
+            }
+            ServiceEvent::Fatal(e) => self.conn = Conn::Failed(e),
         }
         cx.notify();
     }
 
-    fn on_core(&mut self, ev: CoreEvent, cx: &mut Context<Self>) {
+    fn on_core(&mut self, ev: CoreEvent) {
         match ev {
             CoreEvent::Message { space, message } => {
-                if self.active_space == Some(space)
-                    && self.active_room.as_ref() == Some(&message.room)
-                {
-                    // Sync can deliver older messages: keep ULID order.
+                let viewing = self.active_space == Some(space)
+                    && self.active_room.as_ref() == Some(&message.room);
+                if viewing {
                     let at = self.messages.partition_point(|m| m.id < message.id);
-                    if self.messages.get(at).is_some_and(|m| m.id == message.id) {
-                        return;
+                    if self.messages.get(at).is_none_or(|m| m.id != message.id) {
+                        self.messages.insert(at, message);
+                        self.list.splice(at..at, 1);
                     }
-                    self.messages.insert(at, message);
-                    self.list.splice(at..at, 1);
+                } else if Some(message.author) != self.me {
+                    let mention = self.mentions_me(&message.text);
+                    if let Some(s) = self.space_mut(space) {
+                        s.unread.insert(message.room.clone());
+                        if mention {
+                            *s.mentions.entry(message.room).or_default() += 1;
+                        }
+                    }
                 }
             }
             CoreEvent::RoomCreated { space, room } => {
-                let select = self.active_space == Some(space)
-                    && self.active_room.is_none()
-                    && room.kind == RoomKind::Text;
                 if let Some(s) = self.space_mut(space)
                     && !s.rooms.iter().any(|r| r.id == room.id)
                 {
-                    s.rooms.push(room.clone());
-                }
-                if select {
-                    self.select_room(room.id, cx);
+                    s.rooms.push(room);
                 }
             }
             CoreEvent::SpaceRenamed { space, name } => {
@@ -236,284 +554,519 @@ impl Workspace {
                     s.online.remove(&peer);
                 }
             }
-            CoreEvent::PeerNamed { space, peer, name } => {
+            CoreEvent::PeerNamed {
+                space,
+                peer,
+                name,
+                hue,
+            } => {
                 if let Some(s) = self.space_mut(space) {
-                    s.names.insert(peer, name);
+                    s.members.insert(peer, MemberInfo { name, hue });
                 }
             }
             CoreEvent::Lagged { .. } => {}
-            CoreEvent::Rejected { reason, .. } => tracing_log(&reason),
+            CoreEvent::Rejected { reason, .. } => eprintln!("budz: rejected message: {reason}"),
         }
     }
 
-    fn open_dialog(&mut self, dialog: Dialog, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = match dialog {
-            Dialog::CreateSpace => "Space name",
-            Dialog::JoinSpace => "Paste invite (budz1…)",
-            Dialog::CreateRoom => "Room name",
-            Dialog::Invite(_) => "",
-        };
-        self.dialog_input.update(cx, |i, cx| {
-            *i = TextInput::new(placeholder, cx);
-        });
-        if !matches!(dialog, Dialog::Invite(_)) {
-            window.focus(&self.dialog_input.focus_handle(cx), cx);
+    fn author(
+        &self,
+        space: Option<&SpaceState>,
+        id: EndpointId,
+        fallback: Option<&str>,
+        hue: Option<u16>,
+    ) -> (String, u16) {
+        if Some(id) == self.me {
+            return (self.my_name.clone(), self.my_hue);
         }
-        self.dialog = Some(dialog);
-        cx.notify();
+        let member = space.and_then(|s| s.members.get(&id));
+        let name = member
+            .map(|m| m.name.clone())
+            .or_else(|| fallback.map(str::to_owned))
+            .unwrap_or_else(|| id.fmt_short().to_string());
+        let hue = member
+            .and_then(|m| m.hue)
+            .or(hue)
+            .unwrap_or_else(|| theme::hue_for_key(id.as_bytes()));
+        (name, hue)
     }
 
-    fn close_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.dialog = None;
-        window.focus(&self.composer.focus_handle(cx), cx);
-        cx.notify();
-    }
+    // ── titlebar ─────────────────────────────────────────────
 
-    fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.dialog_input.read(cx).text().trim().to_owned();
-        match self.dialog.clone() {
-            Some(Dialog::CreateSpace) if !text.is_empty() => {
-                self.svc.send(Command::CreateSpace { name: text });
-            }
-            Some(Dialog::JoinSpace) if !text.is_empty() => {
-                self.svc.send(Command::JoinSpace { ticket: text });
-            }
-            Some(Dialog::CreateRoom) if !text.is_empty() => {
-                if let Some(space) = self.active_space {
-                    self.svc.send(Command::CreateRoom {
-                        space,
-                        name: text,
-                        kind: RoomKind::Text,
-                    });
-                }
-            }
-            Some(Dialog::Invite(_)) => {}
-            _ => return,
-        }
-        self.close_dialog(window, cx);
-    }
-
-    fn display_name(&self, space: Option<&SpaceState>, msg: &ChatMessage) -> String {
-        if Some(msg.author) == self.me {
-            return self.my_name.clone();
-        }
-        space
-            .and_then(|s| s.names.get(&msg.author).cloned())
-            .or_else(|| msg.author_name.clone())
-            .unwrap_or_else(|| msg.author.fmt_short().to_string())
-    }
-
-    // ── rendering ────────────────────────────────────────────
-
-    fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let tile = |id: SharedString, label: String, active: bool| {
-            div()
-                .id(id)
-                .size(px(44.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(px(if active { 12. } else { 22. }))
-                .bg(if active {
-                    theme::ACCENT
-                } else {
-                    theme::BG_ACTIVE
-                })
-                .text_color(if active {
-                    theme::ACCENT_TEXT
-                } else {
-                    theme::TEXT
-                })
-                .cursor_pointer()
-                .hover(|s| s.rounded(px(12.)))
-                .child(label)
+    fn render_titlebar(&self, t: &Theme, onboarding: bool) -> impl IntoElement {
+        let title = match (onboarding, self.active()) {
+            (false, Some(s)) if !s.name.is_empty() => format!("GameBudz — {}", s.name),
+            _ => "GameBudz".to_owned(),
         };
         div()
-            .w(px(68.))
+            .id("titlebar")
+            .h(px(32.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(76.)) // native traffic lights
+            .pr(px(12.))
+            .bg(t.bg0)
+            .border_b_1()
+            .border_color(t.border)
+            .on_mouse_down(MouseButton::Left, |ev, window, _| {
+                if ev.click_count == 2 {
+                    window.titlebar_double_click();
+                } else {
+                    window.start_window_move();
+                }
+            })
+            .when(onboarding, |d| d.child(logo(18.)))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .justify_center()
+                    .text_size(px(12.))
+                    .text_color(t.text3)
+                    .child(title),
+            )
+            .when(!onboarding, |d| d.child(self.render_badge(t)))
+    }
+
+    /// Connection badge. We can't yet tell direct from relayed paths, so the
+    /// badge reports how many friends are reachable (SPEC §4.14 adapted).
+    fn render_badge(&self, t: &Theme) -> impl IntoElement {
+        let online = self.active().map_or(0, |s| s.online.len());
+        let (lead, label, bg, fg): (AnyElement, String, Rgba, Rgba) = match &self.conn {
+            Conn::Starting => (
+                spinner("badge-spin", 12., t.accent_text),
+                "Connecting".into(),
+                t.accent_soft,
+                t.accent_text,
+            ),
+            Conn::Failed(_) => (
+                icon("wifi-off", 12., t.danger_text).into_any_element(),
+                "Offline".into(),
+                t.danger_soft,
+                t.danger_text,
+            ),
+            Conn::Ready if online > 0 => (
+                icon("arrow-left-right", 12., t.ok).into_any_element(),
+                format!("{online} online"),
+                t.ok_soft,
+                t.ok,
+            ),
+            Conn::Ready => (
+                icon("radio-tower", 12., t.text2).into_any_element(),
+                "No one online".into(),
+                t.bg3,
+                t.text2,
+            ),
+        };
+        div()
+            .h(px(20.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(10.))
+            .bg(bg)
+            .text_color(fg)
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .child(lead)
+            .child(label)
+    }
+
+    // ── rail ─────────────────────────────────────────────────
+
+    fn render_rail(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut rail = div()
+            .w(px(61.))
             .h_full()
+            .flex_none()
             .flex()
             .flex_col()
             .items_center()
-            .gap(px(8.))
-            .pt(px(40.)) // clear the macOS traffic lights
-            .pb(px(12.))
-            .bg(theme::BG_RAIL)
-            .children(self.spaces.iter().map(|s| {
-                let id = s.id;
-                tile(
-                    format!("space-{}", s.id).into(),
-                    initials(&s.name),
-                    self.active_space == Some(s.id),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.select_space(id, cx)))
-            }))
-            .child(tile("create-space".into(), "+".into(), false).on_click(
-                cx.listener(|this, _, w, cx| this.open_dialog(Dialog::CreateSpace, w, cx)),
-            ))
-            .child(
-                tile("join-space".into(), "↵".into(), false).on_click(
-                    cx.listener(|this, _, w, cx| this.open_dialog(Dialog::JoinSpace, w, cx)),
-                ),
-            )
-    }
-
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let space = self.active_space.and_then(|id| self.space(id));
-        let section = |title: &'static str| {
-            div()
-                .px(px(12.))
-                .pt(px(14.))
-                .pb(px(4.))
-                .text_size(px(11.))
-                .text_color(theme::TEXT_MUTED)
-                .child(title)
-        };
-        let room_row = |room: &Room, active: bool, cx: &mut Context<Self>| {
-            let id = room.id.clone();
-            let voice = room.kind == RoomKind::Voice;
-            div()
-                .id(SharedString::from(format!("room-{}", room.id)))
-                .mx(px(8.))
-                .px(px(8.))
-                .py(px(5.))
-                .rounded(px(5.))
-                .flex()
-                .gap(px(6.))
-                .text_color(if active { theme::TEXT } else { theme::TEXT_DIM })
-                .when(active, |d| d.bg(theme::BG_ACTIVE))
-                .when(!voice, |d| {
-                    d.cursor_pointer()
-                        .hover(|s| s.bg(theme::BG_HOVER))
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            this.select_room(id.clone(), cx);
-                            w.focus(&this.composer.focus_handle(cx), cx);
-                        }))
-                })
-                .child(
-                    div()
-                        .text_color(theme::TEXT_MUTED)
-                        .child(if voice { "🔊" } else { "#" }),
-                )
-                .child(room.name.clone())
-                .when(voice, |d| {
-                    d.child(
-                        div()
-                            .ml_auto()
-                            .text_size(px(11.))
-                            .text_color(theme::TEXT_MUTED)
-                            .child("soon"),
-                    )
-                })
-        };
-
-        let mut col = div()
-            .w(px(232.))
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(theme::BG_SIDEBAR)
+            .gap(px(10.))
+            .py(px(12.))
+            .bg(t.bg0)
             .border_r_1()
-            .border_color(theme::BORDER);
+            .border_color(t.border)
+            .child(logo(38.))
+            .child(div().w(px(24.)).h(px(1.)).bg(t.border));
 
-        let Some(space) = space else {
-            return col.child(
-                div()
-                    .p(px(16.))
-                    .text_color(theme::TEXT_DIM)
-                    .child("Create a space with +, or join one with ↵."),
-            );
-        };
-
-        col = col.child(
-            div()
-                .h(px(48.))
-                .px(px(14.))
+        for s in &self.spaces {
+            let id = s.id;
+            let active =
+                self.active_space == Some(s.id) && !matches!(self.overlay, Overlay::Onboarding(..));
+            let hue = theme::hue_for_name(&s.name);
+            let mentions = s.mention_count();
+            let (bg, fg) = if active {
+                (theme::avatar_bg(hue), gpui::white().into())
+            } else {
+                (t.bg3, t.text2)
+            };
+            let hover = t.bg_hover;
+            let label = if s.name.is_empty() {
+                "…".to_owned()
+            } else {
+                initials(&s.name)
+            };
+            let tile = div()
+                .size(px(40.))
+                .rounded(px(11.))
+                .bg(bg)
+                .text_color(fg)
+                .text_size(px(13.))
+                .font_weight(FontWeight::SEMIBOLD)
                 .flex()
                 .items_center()
-                .justify_between()
-                .border_b_1()
-                .border_color(theme::BORDER)
-                .child(div().text_size(px(15.)).child(if space.name.is_empty() {
-                    "Syncing…".to_owned()
-                } else {
-                    space.name.clone()
-                }))
-                .child(
-                    button("invite", "Invite", true).on_click(cx.listener(|this, _, _, _| {
-                        if let Some(space) = this.active_space {
-                            this.svc.send(Command::Ticket { space });
-                        }
-                    })),
-                ),
-        );
-
-        let text_rooms: Vec<_> = space
-            .rooms
-            .iter()
-            .filter(|r| r.kind == RoomKind::Text)
-            .collect();
-        let voice_rooms: Vec<_> = space
-            .rooms
-            .iter()
-            .filter(|r| r.kind == RoomKind::Voice)
-            .collect();
-        let mut rooms = div()
-            .id("rooms")
-            .flex_1()
-            .overflow_y_scroll()
-            .child(section("TEXT ROOMS"));
-        for r in text_rooms {
-            let active = self.active_room.as_ref() == Some(&r.id);
-            rooms = rooms.child(room_row(r, active, cx));
-        }
-        rooms = rooms.child(
-            div()
-                .id("add-room")
-                .mx(px(8.))
-                .px(px(8.))
-                .py(px(5.))
-                .rounded(px(5.))
-                .text_color(theme::TEXT_MUTED)
+                .justify_center()
+                .when(!active, |d| d.hover(move |st| st.bg(hover)))
+                .child(label);
+            let mut wrap = div()
+                .id(SharedString::from(format!("space-{id}")))
+                .relative()
+                .size(px(48.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(15.))
+                .border_2()
+                .border_color(if active { t.accent } else { transparent() })
                 .cursor_pointer()
-                .hover(|s| s.bg(theme::BG_HOVER))
-                .child("+ Add room")
-                .on_click(
-                    cx.listener(|this, _, w, cx| this.open_dialog(Dialog::CreateRoom, w, cx)),
-                ),
-        );
-        rooms = rooms.child(section("VOICE ROOMS"));
-        for r in voice_rooms {
-            rooms = rooms.child(room_row(r, false, cx));
+                .child(tile)
+                .on_click(cx.listener(move |this, _, w, cx| this.select_space(id, w, cx)));
+            if !active && mentions > 0 {
+                wrap = wrap.child(
+                    div()
+                        .absolute()
+                        .right(px(-1.))
+                        .bottom(px(-1.))
+                        .min_w(px(20.))
+                        .h(px(20.))
+                        .px(px(2.))
+                        .rounded(px(10.))
+                        .border_2()
+                        .border_color(t.bg0)
+                        .bg(t.accent)
+                        .text_color(t.accent_fg)
+                        .text_size(px(10.))
+                        .font_weight(FontWeight::BOLD)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(mentions.to_string()),
+                );
+            } else if !active && s.has_unread() {
+                wrap = wrap.child(
+                    div()
+                        .absolute()
+                        .right(px(1.))
+                        .top(px(1.))
+                        .size(px(12.))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(t.bg0)
+                        .bg(t.text),
+                );
+            }
+            rail = rail.child(wrap);
         }
 
-        col.child(rooms).child(
+        let (accent, accent_text) = (t.accent, t.accent_text);
+        rail.child(
             div()
-                .h(px(52.))
-                .px(px(12.))
+                .id("create-or-join")
+                .size(px(40.))
+                .rounded(px(11.))
+                .border_1()
+                .border_color(t.border_strong)
                 .flex()
                 .items_center()
-                .gap(px(10.))
-                .bg(theme::BG_RAIL)
-                .child(avatar(self.me, &self.my_name, 30.))
-                .child(
-                    div().flex().flex_col().child(self.my_name.clone()).child(
-                        div()
-                            .text_size(px(11.))
-                            .text_color(theme::TEXT_MUTED)
-                            .child(
-                                self.me
-                                    .map(|m| m.fmt_short().to_string())
-                                    .unwrap_or_default(),
-                            ),
-                    ),
+                .justify_center()
+                .cursor_pointer()
+                .hover(move |s| s.border_color(accent).text_color(accent_text))
+                .child(icon("plus", 18., t.text3))
+                .on_click(
+                    cx.listener(|this, _, w, cx| this.open_onboarding(Step::Choose, true, w, cx)),
                 ),
         )
     }
 
-    fn render_chat(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let room_name = self
-            .active_space
-            .and_then(|id| self.space(id))
+    // ── sidebar ──────────────────────────────────────────────
+
+    fn render_sidebar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut col = div()
+            .w(px(241.))
+            .h_full()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .bg(t.bg1)
+            .border_r_1()
+            .border_color(t.border);
+        let Some(space) = self.active() else {
+            return col
+                .child(div().flex_1())
+                .child(self.render_user_panel(t, cx));
+        };
+
+        col = col.child(
+            div()
+                .h(px(44.))
+                .flex_none()
+                .pl(px(10.))
+                .pr(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .border_b_1()
+                .border_color(t.border)
+                .child(
+                    div()
+                        .flex_1()
+                        .overflow_hidden()
+                        .text_ellipsis()
+                        .text_size(px(14.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(if space.name.is_empty() {
+                            "Syncing…".to_owned()
+                        } else {
+                            space.name.clone()
+                        }),
+                )
+                .child(
+                    icon_button(t, "sidebar-invite", "user-plus", 28., IconState::Normal)
+                        .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),
+                ),
+        );
+
+        let mut rooms = div()
+            .id("rooms")
+            .flex_1()
+            .overflow_y_scroll()
+            .px(px(8.))
+            .py(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(1.));
+
+        let section = |title: &'static str, top: f32, add: Option<AnyElement>| {
+            div()
+                .pt(px(top))
+                .px(px(6.))
+                .pb(px(6.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(section_label(t, title))
+                .children(add)
+        };
+        let add_room = div()
+            .id("add-room")
+            .cursor_pointer()
+            .child(icon("plus", 13., t.text3))
+            .on_click(cx.listener(|this, _, w, cx| {
+                // Rooms are created from the composer flow for now: open a quick prompt.
+                this.prompt_new_room(w, cx);
+            }))
+            .into_any_element();
+        rooms = rooms.child(section("TEXT", 0., Some(add_room)));
+
+        for r in space.rooms.iter().filter(|r| r.kind == RoomKind::Text) {
+            let active =
+                self.active_room.as_ref() == Some(&r.id) && matches!(self.overlay, Overlay::None);
+            let unread = space.unread.contains(&r.id);
+            let mentions = space.mentions.get(&r.id).copied().unwrap_or(0);
+            let fg = if active || unread { t.text } else { t.text3 };
+            let (hover_bg, hover_fg) = (t.bg_hover, t.text);
+            let id = r.id.clone();
+            rooms = rooms.child(
+                div()
+                    .id(SharedString::from(format!("room-{}", r.id)))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .font_weight(if unread && !active {
+                        FontWeight::SEMIBOLD
+                    } else {
+                        FontWeight::MEDIUM
+                    })
+                    .text_color(fg)
+                    .when(active, |d| d.bg(t.bg_active))
+                    .when(!active, |d| {
+                        d.hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                    })
+                    .cursor_pointer()
+                    .child(icon("hash", 15., t.text3))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .child(r.name.clone()),
+                    )
+                    .when(mentions > 0 && !active, |d| {
+                        d.child(count_badge(t, mentions))
+                    })
+                    .when(unread && mentions == 0 && !active, |d| {
+                        d.child(div().size(px(6.)).rounded_full().bg(t.text))
+                    })
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.overlay = Overlay::None;
+                        this.select_room(id.clone(), w, cx)
+                    })),
+            );
+        }
+
+        rooms = rooms.child(section("VOICE", 16., None));
+        for r in space.rooms.iter().filter(|r| r.kind == RoomKind::Voice) {
+            rooms = rooms.child(
+                div()
+                    .id(SharedString::from(format!("voice-{}", r.id)))
+                    .h(px(28.))
+                    .px(px(8.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(6.))
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(t.text3)
+                    .child(icon("volume-2", 15., t.text3))
+                    .child(div().flex_1().child(r.name.clone()))
+                    .child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(10.))
+                            .text_color(t.text3)
+                            .child("soon"),
+                    ),
+            );
+        }
+
+        col.child(rooms).child(self.render_user_panel(t, cx))
+    }
+
+    fn prompt_new_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Reuse the composer as a lightweight prompt: "/room <name>" creates a room.
+        self.composer
+            .update(cx, |i, cx| i.set_text("/room ", window, cx));
+        window.focus(&self.composer.focus_handle(cx), cx);
+        self.toast(
+            ToastKind::Info,
+            "Type a room name after /room and press Enter",
+            cx,
+        );
+    }
+
+    fn render_user_panel(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let mic_off = self.muted || self.deafened;
+        div()
+            .h(px(52.))
+            .flex_none()
+            .pl(px(10.))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .bg(t.bg0)
+            .border_t_1()
+            .border_color(t.border)
+            .child({
+                let mut o = AvatarOpts::new(30., self.my_hue, t.bg0);
+                o.status = Some(Status::Online);
+                o.pattern = self.prefs.pattern_avatars;
+                avatar(t, &self.my_name, o)
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .pl(px(2.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(1.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_ellipsis()
+                            .child(self.my_name.clone()),
+                    )
+                    .child(
+                        div()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(10.))
+                            .text_color(t.text3)
+                            .child(self.me.as_ref().map(short_id).unwrap_or_default()),
+                    ),
+            )
+            .child(
+                icon_button(
+                    t,
+                    "mute",
+                    if mic_off { "mic-off" } else { "mic" },
+                    28.,
+                    if mic_off {
+                        IconState::Danger
+                    } else {
+                        IconState::Normal
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    if this.deafened {
+                        this.deafened = false;
+                        this.muted = false;
+                    } else {
+                        this.muted = !this.muted;
+                    }
+                    cx.notify();
+                })),
+            )
+            .child(
+                icon_button(
+                    t,
+                    "deafen",
+                    if self.deafened {
+                        "headphone-off"
+                    } else {
+                        "headphones"
+                    },
+                    28.,
+                    if self.deafened {
+                        IconState::Danger
+                    } else {
+                        IconState::Normal
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.deafened = !this.deafened;
+                    cx.notify();
+                })),
+            )
+            .child(
+                icon_button(t, "settings", "settings", 28., IconState::Normal).on_click(
+                    cx.listener(|this, _, _, cx| {
+                        this.overlay = Overlay::Settings(SettingsTab::Appearance);
+                        cx.notify();
+                    }),
+                ),
+            )
+    }
+
+    // ── main column ──────────────────────────────────────────
+
+    fn render_main(&self, t: &Theme, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let show_members =
+            self.prefs.members_open && window.viewport_size().width >= px(MEMBERS_MIN_WIDTH);
+        let room = self
+            .active()
             .and_then(|s| {
                 s.rooms
                     .iter()
@@ -522,317 +1075,1280 @@ impl Workspace {
             .map(|r| r.name.clone())
             .unwrap_or_default();
 
+        let banner = match &self.conn {
+            Conn::Failed(e) => Some(
+                div()
+                    .flex_none()
+                    .py(px(8.))
+                    .pl(px(16.))
+                    .pr(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .bg(t.danger_soft)
+                    .border_b_1()
+                    .border_color(t.border)
+                    .text_size(px(13.))
+                    .child(icon("wifi-off", 16., t.danger_text))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Networking stopped."),
+                    )
+                    .child(div().flex_1().text_color(t.text2).child(e.clone())),
+            ),
+            _ => None,
+        };
+
+        let header = div()
+            .h(px(44.))
+            .flex_none()
+            .pl(px(16.))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .border_b_1()
+            .border_color(t.border)
+            .child(icon("hash", 17., t.text3))
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(room.clone()),
+            )
+            .child(div().flex_1())
+            .child(
+                icon_button(t, "header-invite", "user-plus", 30., IconState::Normal)
+                    .on_click(cx.listener(|this, _, _, cx| this.open_invite(cx))),
+            )
+            .child(
+                icon_button(
+                    t,
+                    "members-toggle",
+                    "users",
+                    30.,
+                    if show_members {
+                        IconState::Toggled
+                    } else {
+                        IconState::Normal
+                    },
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    let mut p = this.prefs;
+                    p.members_open = !p.members_open;
+                    this.set_prefs(p, w, cx);
+                })),
+            );
+
+        let messages: AnyElement = if self.messages.is_empty() {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .justify_end()
+                .px(px(16.))
+                .py(px(24.))
+                .gap(px(6.))
+                .child(
+                    div()
+                        .size(px(40.))
+                        .rounded(px(10.))
+                        .bg(t.bg3)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(icon("hash", 20., t.text3)),
+                )
+                .child(
+                    div()
+                        .mt(px(6.))
+                        .text_size(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(format!("This is the start of #{room}")),
+                )
+                .child(div().text_color(t.text2).child(
+                    "Nothing here yet. Messages stay on your friends' devices, not on a server.",
+                ))
+                .into_any_element()
+        } else {
+            list(
+                self.list.clone(),
+                cx.processor(|this, ix: usize, _window, cx| this.render_message(ix, cx)),
+            )
+            .flex_1()
+            .pt(px(12.))
+            .pb(px(8.))
+            .into_any_element()
+        };
+
+        let has_text = !self.composer.read(cx).text().trim().is_empty();
+        let composer_focused = self.composer.read(cx).is_focused(window);
+        let composer = div().flex_none().px(px(16.)).pb(px(16.)).child(
+            div()
+                .min_h(px(42.))
+                .px(px(6.))
+                .flex()
+                .items_center()
+                .gap(px(4.))
+                .rounded(px(8.))
+                .border_1()
+                .border_color(if composer_focused {
+                    t.border_strong
+                } else {
+                    t.border
+                })
+                .bg(t.bg3)
+                .child(icon_button(t, "attach", "plus", 30., IconState::Normal))
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(40.))
+                        .flex()
+                        .items_center()
+                        .child(self.composer.clone()),
+                )
+                .child(
+                    div()
+                        .px(px(4.))
+                        .text_size(px(11.))
+                        .text_color(t.text3)
+                        .child("Enter to send"),
+                )
+                .child(
+                    div()
+                        .id("send")
+                        .size(px(30.))
+                        .flex_none()
+                        .rounded(px(6.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(if has_text { t.accent } else { transparent() })
+                        .cursor_pointer()
+                        .child(icon(
+                            "arrow-up",
+                            16.,
+                            if has_text { t.accent_fg } else { t.text3 },
+                        ))
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.composer.update(cx, |_, cx| cx.emit(Submit));
+                            let _ = w;
+                        })),
+                ),
+        );
+
+        let chat = div()
+            .flex_1()
+            .h_full()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .children(banner)
+            .child(header)
+            .child(messages)
+            .child(div().h(px(22.)).flex_none()) // typing indicator row (M2)
+            .child(composer);
+
         div()
             .flex_1()
             .h_full()
+            .min_w(px(0.))
             .flex()
-            .flex_col()
-            .bg(theme::BG_MAIN)
-            .child(
-                div()
-                    .h(px(48.))
-                    .px(px(16.))
-                    .flex()
-                    .items_center()
-                    .gap(px(6.))
-                    .border_b_1()
-                    .border_color(theme::BORDER)
-                    .child(div().text_color(theme::TEXT_MUTED).child("#"))
-                    .child(room_name),
-            )
-            .child(
-                list(
-                    self.list.clone(),
-                    cx.processor(|this, ix: usize, _window, _cx| this.render_message(ix)),
-                )
-                .flex_1()
-                .px(px(16.)),
-            )
-            .children(self.status.clone().map(|(msg, is_err)| {
-                div()
-                    .id("status")
-                    .mx(px(16.))
-                    .px(px(10.))
-                    .py(px(6.))
-                    .rounded(px(5.))
-                    .bg(theme::BG_INPUT)
-                    .text_color(if is_err {
-                        theme::ERROR
-                    } else {
-                        theme::TEXT_DIM
-                    })
-                    .cursor_pointer()
-                    .child(msg)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.status = None;
-                        cx.notify();
-                    }))
-            }))
-            .child(
-                div().p(px(16.)).child(
-                    div()
-                        .px(px(12.))
-                        .py(px(10.))
-                        .bg(theme::BG_INPUT)
-                        .rounded(px(8.))
-                        .child(self.composer.clone()),
-                ),
-            )
+            .bg(t.bg2)
+            .child(chat)
+            .when(show_members, |d| d.child(self.render_members(t)))
     }
 
-    fn render_message(&self, ix: usize) -> AnyElement {
+    fn render_message(&self, ix: usize, cx: &mut Context<Self>) -> AnyElement {
+        let t = cx.theme().clone();
         let Some(msg) = self.messages.get(ix) else {
             return div().into_any_element();
         };
-        let space = self.active_space.and_then(|id| self.space(id));
-        // Group consecutive messages by the same author within 5 minutes.
-        let grouped = ix > 0
-            && self.messages.get(ix - 1).is_some_and(|prev| {
-                prev.author == msg.author
-                    && msg.id.timestamp_ms().saturating_sub(prev.id.timestamp_ms()) < 5 * 60 * 1000
-            });
-        let body = div().text_color(theme::TEXT).child(msg.text.clone());
-        if grouped {
-            return div().pl(px(46.)).py(px(1.)).child(body).into_any_element();
-        }
-        let name = self.display_name(space, msg);
-        div()
-            .pt(px(12.))
+        let space = self.active();
+        let prev = ix.checked_sub(1).and_then(|i| self.messages.get(i));
+        let new_day =
+            prev.is_none_or(|p| day_key(p.id.timestamp_ms()) != day_key(msg.id.timestamp_ms()));
+        let continuation = !new_day && prev.is_some_and(|p| p.author == msg.author);
+        let compact = self.prefs.density == Density::Compact;
+        let mention = self.mentions_me(&msg.text);
+
+        let body = message_body(&t, &msg.text);
+        let time = format_time(msg.id.timestamp_ms());
+        let (soft_hover, row_bg) = (
+            t.bg_hover_soft,
+            if mention { Some(t.accent_soft) } else { None },
+        );
+
+        let (pt, pb) = match (continuation, compact, ix == 0 || new_day) {
+            (true, true, _) => (1., 1.),
+            (true, false, _) => (3., 3.),
+            (false, true, true) => (2., 1.),
+            (false, true, false) => (10., 1.),
+            (false, false, true) => (4., 3.),
+            (false, false, false) => (18., 3.),
+        };
+        let group = SharedString::from(format!("msg-{ix}"));
+        let mut row = div()
+            .w_full()
+            .id(("msg", ix))
+            .group(group.clone())
             .flex()
-            .gap(px(10.))
-            .child(avatar(Some(msg.author), &name, 36.))
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(2.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_baseline()
-                            .gap(px(8.))
-                            .child(
-                                div()
-                                    .text_color(theme::user_color(msg.author.as_bytes()))
-                                    .child(name),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(theme::TEXT_MUTED)
-                                    .child(format_time(msg.id.timestamp_ms())),
-                            ),
-                    )
-                    .child(body),
-            )
-            .into_any_element()
+            .gap(px(12.))
+            .px(px(16.))
+            .pt(px(pt))
+            .pb(px(pb))
+            .when_some(row_bg, |d, c| d.bg(c))
+            .when(row_bg.is_none(), |d| d.hover(move |s| s.bg(soft_hover)));
+
+        if continuation {
+            let text3 = t.text3;
+            row = row
+                .child(
+                    div()
+                        .w(px(36.))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .font_family("JetBrains Mono")
+                        .text_size(px(10.))
+                        .line_height(px(20.))
+                        .text_color(transparent())
+                        .group_hover(group, move |s| s.text_color(text3))
+                        .child(time),
+                )
+                .child(div().flex_1().min_w(px(0.)).child(body));
+        } else {
+            let (name, hue) = self.author(
+                space,
+                msg.author,
+                msg.author_name.as_deref(),
+                msg.author_hue,
+            );
+            let mut o = AvatarOpts::new(32., hue, t.bg2);
+            o.pattern = self.prefs.pattern_avatars;
+            row = row
+                .child(
+                    div()
+                        .w(px(36.))
+                        .flex_none()
+                        .flex()
+                        .justify_center()
+                        .pt(px(2.))
+                        .child(avatar(&t, &name, o)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .flex()
+                                .items_baseline()
+                                .gap(px(8.))
+                                .child(
+                                    div()
+                                        .text_size(px(14.))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(name),
+                                )
+                                .child(
+                                    div()
+                                        .font_family("JetBrains Mono")
+                                        .text_size(px(11.))
+                                        .text_color(t.text3)
+                                        .child(time),
+                                ),
+                        )
+                        .child(body),
+                );
+        }
+
+        if new_day {
+            div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .pt(px(if ix == 0 { 4. } else { 12. }))
+                        .pb(px(8.))
+                        .px(px(16.))
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .child(div().flex_1().h(px(1.)).bg(t.border))
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(t.text3)
+                                .child(day_label(msg.id.timestamp_ms())),
+                        )
+                        .child(div().flex_1().h(px(1.)).bg(t.border)),
+                )
+                .child(row)
+                .into_any_element()
+        } else {
+            row.into_any_element()
+        }
     }
 
-    fn render_members(&self) -> impl IntoElement {
+    fn render_members(&self, t: &Theme) -> impl IntoElement {
         let mut col = div()
-            .w(px(200.))
+            .id("members")
+            .w(px(225.))
             .h_full()
-            .p(px(12.))
+            .flex_none()
+            .overflow_y_scroll()
+            .px(px(8.))
+            .py(px(12.))
             .flex()
             .flex_col()
-            .gap(px(8.))
-            .bg(theme::BG_SIDEBAR)
+            .bg(t.bg1)
             .border_l_1()
-            .border_color(theme::BORDER);
-        let Some(space) = self.active_space.and_then(|id| self.space(id)) else {
+            .border_color(t.border);
+        let Some(space) = self.active() else {
             return col;
+        };
+
+        let mut online: Vec<(EndpointId, String, u16)> = Vec::new();
+        let mut offline: Vec<(EndpointId, String, u16)> = Vec::new();
+        if let Some(me) = self.me {
+            online.push((me, self.my_name.clone(), self.my_hue));
+        }
+        for (id, m) in &space.members {
+            if Some(*id) == self.me {
+                continue;
+            }
+            let hue = m.hue.unwrap_or_else(|| theme::hue_for_key(id.as_bytes()));
+            if space.online.contains(id) {
+                online.push((*id, m.name.clone(), hue));
+            } else {
+                offline.push((*id, m.name.clone(), hue));
+            }
+        }
+        for id in &space.online {
+            if !space.members.contains_key(id) {
+                online.push((
+                    *id,
+                    id.fmt_short().to_string(),
+                    theme::hue_for_key(id.as_bytes()),
+                ));
+            }
+        }
+        let skip_me = 1.min(online.len());
+        online[skip_me..].sort_by_key(|a| a.1.to_lowercase());
+        offline.sort_by_key(|a| a.1.to_lowercase());
+
+        let row = |name: String, hue: u16, on: bool| {
+            let mut o = AvatarOpts::new(26., hue, t.bg1);
+            o.status = Some(if on { Status::Online } else { Status::Offline });
+            o.dim = !on;
+            o.pattern = self.prefs.pattern_avatars;
+            let hover = t.bg_hover;
+            div()
+                .py(px(5.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .rounded(px(6.))
+                .hover(move |s| s.bg(hover))
+                .child(avatar(t, &name, o))
+                .child(
+                    div()
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(if on { t.text } else { t.text3 })
+                        .text_ellipsis()
+                        .child(name),
+                )
         };
         col = col.child(
             div()
-                .text_size(px(11.))
-                .text_color(theme::TEXT_MUTED)
-                .child(format!("ONLINE — {}", space.online.len() + 1)),
+                .px(px(8.))
+                .pt(px(8.))
+                .pb(px(4.))
+                .child(section_label(t, format!("ONLINE — {}", online.len()))),
         );
-        let row = |key: Option<EndpointId>, name: String| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    div().relative().child(avatar(key, &name, 28.)).child(
-                        div()
-                            .absolute()
-                            .right(px(-1.))
-                            .bottom(px(-1.))
-                            .size(px(10.))
-                            .rounded(px(5.))
-                            .bg(theme::ONLINE)
-                            .border_2()
-                            .border_color(theme::BG_SIDEBAR),
-                    ),
-                )
-                .child(name)
-        };
-        col = col.child(row(self.me, self.my_name.clone()));
-        let mut others: Vec<_> = space
-            .online
-            .iter()
-            .map(|p| {
-                (
-                    *p,
-                    space
-                        .names
-                        .get(p)
-                        .cloned()
-                        .unwrap_or_else(|| p.fmt_short().to_string()),
-                )
-            })
-            .collect();
-        others.sort_by(|a, b| a.1.cmp(&b.1));
-        col.children(others.into_iter().map(|(p, n)| row(Some(p), n)))
+        for (_, name, hue) in online {
+            col = col.child(row(name, hue, true));
+        }
+        if !offline.is_empty() {
+            col = col.child(
+                div()
+                    .px(px(8.))
+                    .pt(px(8.))
+                    .pb(px(4.))
+                    .child(section_label(t, format!("OFFLINE — {}", offline.len()))),
+            );
+            for (_, name, hue) in offline {
+                col = col.child(row(name, hue, false));
+            }
+        }
+        col
     }
 
-    fn render_dialog(&self, dialog: Dialog, cx: &mut Context<Self>) -> impl IntoElement {
-        let (title, hint, confirm) = match &dialog {
-            Dialog::CreateSpace => (
-                "Create a space",
-                "Default rooms #general and 🔊lounge are added.",
-                "Create",
-            ),
-            Dialog::JoinSpace => (
-                "Join a space",
-                "Paste the invite a friend sent you.",
-                "Join",
-            ),
-            Dialog::CreateRoom => (
-                "Add a text room",
-                "Everyone in the space will see it.",
-                "Add",
-            ),
-            Dialog::Invite(_) => (
-                "Invite to space",
-                "Copied to clipboard. Send it however you like.",
-                "Done",
-            ),
-        };
-        let content = match &dialog {
-            Dialog::Invite(ticket) => div()
-                .p(px(10.))
-                .bg(theme::BG_INPUT)
-                .rounded(px(6.))
-                .text_size(px(12.))
-                .text_color(theme::TEXT_DIM)
-                .child(ticket.clone()),
-            _ => div()
+    // ── invite modal ─────────────────────────────────────────
+
+    fn render_invite(&self, t: &Theme, inv: &Invite, cx: &mut Context<Self>) -> impl IntoElement {
+        let space_name = self
+            .space(inv.space)
+            .map(|s| s.name.clone())
+            .unwrap_or_default();
+        let ticket = inv.ticket.clone();
+        div()
+            .id("scrim")
+            .absolute()
+            .size_full()
+            .bg(t.scrim)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_click(cx.listener(|this, _, w, cx| {
+                this.invite = None;
+                w.focus(&this.composer.focus_handle(cx), cx);
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .id("invite")
+                    .w(px(480.))
+                    .p(px(20.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(16.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .bg(t.bg1)
+                    .shadow(vec![shadow(t)])
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .flex()
+                            .items_start()
+                            .gap(px(12.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(4.))
+                                    .child(
+                                        div()
+                                            .text_size(px(16.))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(format!("Invite to {space_name}")),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_color(t.text2)
+                                            .line_height(px(19.))
+                                            .child("Anyone with this ticket can join. Send it to friends privately."),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("invite-close")
+                                    .size(px(28.))
+                                    .rounded(px(6.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .child(icon("x", 16., t.text3))
+                                    .on_click(cx.listener(|this, _, w, cx| {
+                                        this.invite = None;
+                                        w.focus(&this.composer.focus_handle(cx), cx);
+                                        cx.notify();
+                                    })),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .text_size(px(12.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(t.text2)
+                                    .child("Invite ticket")
+                                    .child(
+                                        div()
+                                            .font_family("JetBrains Mono")
+                                            .text_size(px(11.))
+                                            .text_color(t.text3)
+                                            .child(ticket.as_ref().map(|t| format!("{} chars", t.len())).unwrap_or_default()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("ticket")
+                                    .max_h(px(100.))
+                                    .overflow_y_scroll()
+                                    .px(px(12.))
+                                    .py(px(10.))
+                                    .rounded(px(8.))
+                                    .border_1()
+                                    .border_color(if inv.copied { t.ok } else { t.border })
+                                    .bg(t.bg0)
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(12.))
+                                    .line_height(px(19.))
+                                    .cursor_pointer()
+                                    .child(match &ticket {
+                                        Some(tk) => div().child(break_anywhere(tk)).into_any_element(),
+                                        None => spinner("ticket-spin", 13., t.accent_text),
+                                    })
+                                    .on_click(cx.listener(|this, _, _, cx| this.copy_ticket(cx))),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(
+                                button(
+                                    t,
+                                    "copy-ticket",
+                                    if inv.copied { "Copied" } else { "Copy ticket" },
+                                    Some(if inv.copied { "check" } else { "copy" }),
+                                    if ticket.is_some() { Variant::Primary } else { Variant::Disabled },
+                                    true,
+                                )
+                                .flex_1()
+                                .on_click(cx.listener(|this, _, _, cx| this.copy_ticket(cx))),
+                            )
+                            .child(
+                                button(t, "share-telegram", "Share via Telegram", Some("send"), Variant::Secondary, true)
+                                    .flex_1()
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if let Some(tk) = this.invite.as_ref().and_then(|i| i.ticket.clone()) {
+                                            cx.open_url(&format!("https://t.me/share/url?url={tk}"));
+                                            this.toast(ToastKind::Info, "Opening Telegram…", cx);
+                                        }
+                                    })),
+                            ),
+                    ),
+            )
+    }
+
+    // ── settings ─────────────────────────────────────────────
+
+    fn render_settings(
+        &self,
+        t: &Theme,
+        tab: SettingsTab,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let nav_item = |id: &'static str,
+                        icon_name: &'static str,
+                        label: &'static str,
+                        this_tab: SettingsTab,
+                        cx: &mut Context<Self>| {
+            let active = tab == this_tab;
+            let (hover_bg, hover_fg) = (t.bg_hover, t.text);
+            div()
+                .id(id)
+                .h(px(30.))
                 .px(px(10.))
-                .py(px(8.))
-                .bg(theme::BG_INPUT)
+                .flex()
+                .items_center()
+                .gap(px(10.))
                 .rounded(px(6.))
-                .child(self.dialog_input.clone()),
+                .text_size(px(13.))
+                .font_weight(FontWeight::MEDIUM)
+                .cursor_pointer()
+                .when(active, |d| d.bg(t.bg_active).text_color(t.text))
+                .when(!active, |d| {
+                    d.text_color(t.text2)
+                        .hover(move |s| s.bg(hover_bg).text_color(hover_fg))
+                })
+                .child(icon(icon_name, 15., if active { t.text } else { t.text2 }))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.overlay = Overlay::Settings(this_tab);
+                    cx.notify();
+                }))
         };
+        let nav = div()
+            .w(px(201.))
+            .h_full()
+            .flex_none()
+            .px(px(10.))
+            .py(px(20.))
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .bg(t.bg1)
+            .border_r_1()
+            .border_color(t.border)
+            .child(
+                div()
+                    .px(px(8.))
+                    .pb(px(8.))
+                    .child(section_label(t, "SETTINGS")),
+            )
+            .child(nav_item(
+                "tab-relays",
+                "radio-tower",
+                "Relays",
+                SettingsTab::Relays,
+                cx,
+            ))
+            .child(nav_item(
+                "tab-appearance",
+                "palette",
+                "Appearance",
+                SettingsTab::Appearance,
+                cx,
+            ))
+            .child(div().flex_1())
+            .child(
+                div()
+                    .px(px(10.))
+                    .font_family("JetBrains Mono")
+                    .text_size(px(10.))
+                    .line_height(px(16.))
+                    .text_color(t.text3)
+                    .child(format!("GameBudz {}", env!("CARGO_PKG_VERSION")))
+                    .child(format!(
+                        "node {}",
+                        self.me.as_ref().map(short_id).unwrap_or_default()
+                    )),
+            );
+
+        let content = match tab {
+            SettingsTab::Relays => self.render_relays(t, window, cx).into_any_element(),
+            SettingsTab::Appearance => self.render_appearance(t, cx).into_any_element(),
+        };
+
+        let (close_hover,) = (t.text,);
         div()
             .absolute()
             .size_full()
             .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme::OVERLAY)
+            .bg(t.bg2)
+            .child(nav)
             .child(
                 div()
-                    .w(px(440.))
-                    .p(px(20.))
+                    .id("settings-content")
+                    .relative()
+                    .flex_1()
+                    .h_full()
+                    .overflow_y_scroll()
+                    .child(
+                        div()
+                            .max_w(px(620.))
+                            .pt(px(28.))
+                            .pr(px(64.))
+                            .pb(px(40.))
+                            .pl(px(40.))
+                            .flex()
+                            .flex_col()
+                            .gap(px(28.))
+                            .child(content),
+                    )
+                    .child(
+                        div()
+                            .id("settings-close")
+                            .absolute()
+                            .top(px(16.))
+                            .right(px(16.))
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap(px(3.))
+                            .text_color(t.text3)
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(close_hover))
+                            .child(
+                                div()
+                                    .size(px(30.))
+                                    .rounded_full()
+                                    .border_1()
+                                    .border_color(t.border_strong)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(icon("x", 15., t.text3)),
+                            )
+                            .child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(10.))
+                                    .child("ESC"),
+                            )
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.overlay = Overlay::None;
+                                w.focus(&this.composer.focus_handle(cx), cx);
+                                cx.notify();
+                            })),
+                    ),
+            )
+    }
+
+    fn render_relays(
+        &self,
+        t: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let relays = self.profile.relays();
+        let valid = parse_relay(self.relay_input.read(cx).text().trim()).is_some();
+        let mut card = div()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(t.border)
+            .bg(t.bg1)
+            .flex()
+            .flex_col();
+        if relays.is_empty() {
+            card = card.child(
+                div()
+                    .h(px(44.))
+                    .px(px(14.))
+                    .flex()
+                    .items_center()
+                    .border_b_1()
+                    .border_color(t.border)
+                    .text_color(t.text3)
+                    .child("No relays yet. Without one, friends must be on the same network or reachable directly."),
+            );
+        }
+        for (i, url) in relays.iter().enumerate() {
+            let u = url.clone();
+            card = card.child(
+                div()
+                    .h(px(44.))
+                    .pl(px(14.))
+                    .pr(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .border_b_1()
+                    .border_color(t.border)
+                    .child(div().size(px(8.)).rounded_full().bg(t.text3))
+                    .child(
+                        div()
+                            .flex_1()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .font_family("JetBrains Mono")
+                            .text_size(px(12.))
+                            .child(url.to_string()),
+                    )
+                    .child(div().text_size(px(12.)).text_color(t.text3).child("Saved"))
+                    .child(
+                        icon_button(t, ("remove-relay", i), "trash-2", 28., IconState::Normal)
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_relay(&u, cx))),
+                    ),
+            );
+        }
+        card = card.child(
+            div()
+                .p(px(10.))
+                .flex()
+                .gap(px(8.))
+                .child(
+                    field(t, &self.relay_input, window, cx, false)
+                        .flex_1()
+                        .bg(t.bg2)
+                        .font_family("JetBrains Mono"),
+                )
+                .child(
+                    button(
+                        t,
+                        "add-relay",
+                        "Add relay",
+                        Some("plus"),
+                        if valid {
+                            Variant::Primary
+                        } else {
+                            Variant::Disabled
+                        },
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, w, cx| this.add_relay(w, cx))),
+                ),
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(
+                div()
                     .flex()
                     .flex_col()
-                    .gap(px(12.))
-                    .bg(theme::BG_SIDEBAR)
-                    .border_1()
-                    .border_color(theme::BORDER)
-                    .rounded(px(10.))
-                    .child(div().text_size(px(17.)).child(title))
-                    .child(div().text_color(theme::TEXT_DIM).child(hint))
-                    .child(content)
+                    .gap(px(6.))
+                    .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("Relays"))
+                    .child(div().text_color(t.text2).line_height(px(19.)).child(
+                        "GameBudz connects to friends directly when it can. Relays help peers find each other and carry traffic when a direct connection isn't possible.",
+                    )),
+            )
+            .child(card)
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(t.text3)
+                    .child("Changes apply to all spaces on this device after a restart. Relays from invite tickets are added automatically."),
+            )
+    }
+
+    fn render_appearance(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.prefs;
+        let theme_card = |id: &'static str,
+                          label: &'static str,
+                          mode: Mode,
+                          cols: [Rgba; 3],
+                          bar: Rgba,
+                          accent: Rgba,
+                          cx: &mut Context<Self>| {
+            let selected = p.mode == mode;
+            div()
+                .id(id)
+                .flex_1()
+                .p(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .rounded(px(10.))
+                .bg(t.bg1)
+                .border_color(if selected { t.accent } else { t.border })
+                .when(selected, |d| d.border_2())
+                .when(!selected, |d| d.border_1())
+                .cursor_pointer()
+                .child(
+                    div()
+                        .h(px(70.))
+                        .flex()
+                        .rounded(px(6.))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(t.border)
+                        .child(div().w(relative(0.16)).bg(cols[0]))
+                        .child(
+                            div()
+                                .w(relative(0.30))
+                                .bg(cols[1])
+                                .px(px(6.))
+                                .py(px(8.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(4.))
+                                .child(div().w(relative(0.8)).h(px(5.)).rounded(px(2.)).bg(bar))
+                                .child(div().w(relative(0.6)).h(px(5.)).rounded(px(2.)).bg(bar)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .bg(cols[2])
+                                .p(px(8.))
+                                .flex()
+                                .flex_col()
+                                .justify_end()
+                                .gap(px(4.))
+                                .child(div().w(relative(0.7)).h(px(5.)).rounded(px(2.)).bg(bar))
+                                .child(div().w(px(24.)).h(px(8.)).rounded(px(2.)).bg(accent)),
+                        ),
+                )
+                .child(
+                    div()
+                        .px(px(2.))
+                        .text_size(px(13.))
+                        .font_weight(FontWeight::MEDIUM)
+                        .child(label),
+                )
+                .on_click(cx.listener(move |this, _, w, cx| {
+                    let mut np = this.prefs;
+                    np.mode = mode;
+                    this.set_prefs(np, w, cx);
+                }))
+        };
+        let dark = Theme::new(true, p.accent);
+        let light = Theme::new(false, p.accent);
+
+        let setting_row = |title: &'static str, desc: &'static str, control: AnyElement| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(16.))
+                .child(
+                    div()
+                        .flex_1()
+                        .flex()
+                        .flex_col()
+                        .gap(px(2.))
+                        .child(
+                            div()
+                                .text_size(px(13.))
+                                .font_weight(FontWeight::MEDIUM)
+                                .child(title),
+                        )
+                        .child(div().text_size(px(12.)).text_color(t.text3).child(desc)),
+                )
+                .child(control)
+        };
+
+        let mut accents = div().flex().gap(px(8.));
+        for a in Accent::ALL {
+            let selected = p.accent == a;
+            accents = accents.child(
+                div()
+                    .id(SharedString::from(format!("accent-{}", a.key())))
+                    .size(px(26.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if selected { t.text } else { transparent() })
+                    .p(px(2.))
+                    .cursor_pointer()
+                    .child(div().size_full().rounded_full().bg(a.swatch()))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let mut np = this.prefs;
+                        np.accent = a;
+                        this.set_prefs(np, w, cx);
+                    })),
+            );
+        }
+
+        let density = segmented(t)
+            .child(
+                segment(
+                    t,
+                    "density-compact",
+                    "Compact",
+                    p.density == Density::Compact,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    let mut np = this.prefs;
+                    np.density = Density::Compact;
+                    this.set_prefs(np, w, cx);
+                })),
+            )
+            .child(
+                segment(
+                    t,
+                    "density-comfortable",
+                    "Comfortable",
+                    p.density == Density::Comfortable,
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    let mut np = this.prefs;
+                    np.density = Density::Comfortable;
+                    this.set_prefs(np, w, cx);
+                })),
+            );
+        let avatars = segmented(t)
+            .child(
+                segment(t, "avatars-initials", "Initials", !p.pattern_avatars).on_click(
+                    cx.listener(|this, _, w, cx| {
+                        let mut np = this.prefs;
+                        np.pattern_avatars = false;
+                        this.set_prefs(np, w, cx);
+                    }),
+                ),
+            )
+            .child(
+                segment(t, "avatars-pattern", "Pattern", p.pattern_avatars).on_click(cx.listener(
+                    |this, _, w, cx| {
+                        let mut np = this.prefs;
+                        np.pattern_avatars = true;
+                        this.set_prefs(np, w, cx);
+                    },
+                )),
+            );
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(28.))
+            .child(
+                div()
+                    .text_size(px(20.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Appearance"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        div()
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child("Theme"),
+                    )
                     .child(
                         div()
                             .flex()
-                            .justify_end()
-                            .gap(px(8.))
-                            .when(!matches!(dialog, Dialog::Invite(_)), |d| {
-                                d.child(button("dialog-cancel", "Cancel", false).on_click(
-                                    cx.listener(|this, _, w, cx| this.close_dialog(w, cx)),
-                                ))
-                            })
-                            .child(button("dialog-ok", confirm, true).on_click(
-                                cx.listener(|this, _, w, cx| this.confirm_dialog(w, cx)),
+                            .gap(px(12.))
+                            .child(theme_card(
+                                "theme-dark",
+                                "Dark",
+                                Mode::Dark,
+                                [dark.bg0, dark.bg1, dark.bg2],
+                                dark.border_strong,
+                                dark.accent,
+                                cx,
+                            ))
+                            .child(theme_card(
+                                "theme-light",
+                                "Light",
+                                Mode::Light,
+                                [light.bg0, light.bg1, light.bg2],
+                                light.border_strong,
+                                light.accent,
+                                cx,
+                            ))
+                            .child(theme_card(
+                                "theme-system",
+                                "Match system",
+                                Mode::System,
+                                [dark.bg0, light.bg1, light.bg2],
+                                theme::oklch(0.6, 0.008, 70.),
+                                light.accent,
+                                cx,
                             )),
                     ),
             )
+            .child(setting_row(
+                "Accent",
+                "Highlight color for buttons, mentions and focus.",
+                accents.into_any_element(),
+            ))
+            .child(setting_row(
+                "Message density",
+                "Spacing between message groups.",
+                density.into_any_element(),
+            ))
+            .child(setting_row(
+                "Generated avatars",
+                "How people without a picture are drawn. Nothing is uploaded.",
+                avatars.into_any_element(),
+            ))
+    }
+
+    // ── toasts ───────────────────────────────────────────────
+
+    fn render_toasts(&self, t: &Theme) -> impl IntoElement {
+        div()
+            .absolute()
+            .right(px(16.))
+            .bottom(px(76.))
+            .flex()
+            .flex_col()
+            .items_end()
+            .gap(px(8.))
+            .children(self.toasts.iter().map(|toast| {
+                let (name, color) = match toast.kind {
+                    ToastKind::Ok => ("circle-check", t.ok),
+                    ToastKind::Info => ("info", t.accent_text),
+                    ToastKind::Err => ("circle-alert", t.danger_text),
+                };
+                div()
+                    .h(px(36.))
+                    .pl(px(12.))
+                    .pr(px(14.))
+                    .flex()
+                    .items_center()
+                    .gap(px(10.))
+                    .rounded(px(8.))
+                    .border_1()
+                    .border_color(t.border_strong)
+                    .bg(t.bg2)
+                    .shadow(vec![shadow(t)])
+                    .text_size(px(13.))
+                    .child(icon(name, 15., color))
+                    .child(toast.text.clone())
+            }))
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &gpui::App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let dialog = self.dialog.clone();
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme().clone();
+        let onboarding = matches!(self.overlay, Overlay::Onboarding(..));
+
+        let app_row: AnyElement = match &self.overlay {
+            Overlay::Onboarding(ob, _) => ob.clone().into_any_element(),
+            _ => div()
+                .relative()
+                .flex_1()
+                .min_h(px(0.))
+                .flex()
+                .child(self.render_rail(&t, cx))
+                .child(self.render_sidebar(&t, cx))
+                .child(self.render_main(&t, window, cx))
+                .when_some(
+                    match self.overlay {
+                        Overlay::Settings(tab) => Some(tab),
+                        _ => None,
+                    },
+                    |d, tab| d.child(self.render_settings(&t, tab, window, cx)),
+                )
+                .into_any_element(),
+        };
+
         div()
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(Self::dismiss))
             .relative()
             .size_full()
             .flex()
-            .child(self.render_rail(cx))
-            .child(self.render_sidebar(cx))
-            .child(self.render_chat(cx))
-            .child(self.render_members())
-            .children(dialog.map(|d| self.render_dialog(d, cx)))
+            .flex_col()
+            .bg(t.bg2)
+            .text_color(t.text)
+            .font_family("Instrument Sans")
+            .text_size(px(13.))
+            .child(self.render_titlebar(&t, onboarding))
+            .child(div().flex_1().min_h(px(0.)).flex().child(app_row))
+            .when_some(self.invite.as_ref(), |d, inv| {
+                d.child(self.render_invite(&t, inv, cx))
+            })
+            .child(self.render_toasts(&t))
     }
 }
 
-fn button(id: &'static str, label: &'static str, primary: bool) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .px(px(12.))
-        .py(px(5.))
-        .rounded(px(6.))
-        .text_size(px(13.))
-        .cursor_pointer()
-        .when(primary, |d| {
-            d.bg(theme::ACCENT).text_color(theme::ACCENT_TEXT)
-        })
-        .when(!primary, |d| d.bg(theme::BG_ACTIVE).text_color(theme::TEXT))
-        .hover(|s| s.opacity(0.85))
-        .child(label)
+// ── helpers ──────────────────────────────────────────────────
+
+pub fn apply_theme(prefs: &Prefs, window: &Window, cx: &mut gpui::App) {
+    let dark = match prefs.mode {
+        Mode::Dark => true,
+        Mode::Light => false,
+        Mode::System => matches!(
+            window.appearance(),
+            gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+        ),
+    };
+    cx.set_global(Theme::new(dark, prefs.accent));
+    cx.refresh_windows();
 }
 
-fn avatar(key: Option<EndpointId>, name: &str, size: f32) -> impl IntoElement {
-    let color = key
-        .map(|k| theme::user_color(k.as_bytes()))
-        .unwrap_or(theme::TEXT_MUTED);
+fn shadow(t: &Theme) -> gpui::BoxShadow {
+    gpui::BoxShadow {
+        color: t.shadow,
+        offset: gpui::point(px(0.), px(12.)),
+        blur_radius: px(32.),
+        spread_radius: px(0.),
+        inset: false,
+    }
+}
+
+fn count_badge(t: &Theme, n: u32) -> impl IntoElement {
     div()
-        .size(px(size))
-        .flex_none()
+        .min_w(px(16.))
+        .h(px(16.))
+        .px(px(4.))
+        .rounded(px(8.))
+        .bg(t.accent)
+        .text_color(t.accent_fg)
+        .text_size(px(10.))
+        .font_weight(FontWeight::BOLD)
         .flex()
         .items_center()
         .justify_center()
-        .rounded(px(size / 2.))
-        .bg(color)
-        .text_color(theme::ACCENT_TEXT)
-        .text_size(px(size * 0.4))
-        .child(initials(name))
+        .child(n.to_string())
 }
 
-fn initials(name: &str) -> String {
-    let mut out: String = name
-        .split_whitespace()
-        .filter_map(|w| w.chars().next())
-        .take(2)
-        .collect();
-    if out.is_empty() {
-        out.push('?');
+/// Message text with `@mentions` highlighted.
+fn message_body(t: &Theme, text: &str) -> impl IntoElement {
+    let mut highlights = Vec::new();
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'@' && (i == 0 || bytes[i - 1].is_ascii_whitespace()) {
+            let start = i;
+            i += 1;
+            while i < bytes.len()
+                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'-')
+            {
+                i += 1;
+            }
+            if i > start + 1 {
+                highlights.push((
+                    start..i,
+                    HighlightStyle {
+                        color: Some(t.accent_text.into()),
+                        background_color: Some(t.accent_soft.into()),
+                        font_weight: Some(FontWeight::SEMIBOLD),
+                        ..Default::default()
+                    },
+                ));
+            }
+        } else {
+            i += 1;
+        }
     }
-    out.to_uppercase()
+    div()
+        .text_size(px(14.))
+        .line_height(px(20.))
+        .child(StyledText::new(text.to_owned()).with_highlights(highlights))
 }
 
-fn format_time(ms: u64) -> String {
-    use chrono::{Local, TimeZone};
-    match Local.timestamp_millis_opt(ms as i64).single() {
-        Some(t) if t.date_naive() == Local::now().date_naive() => t.format("%H:%M").to_string(),
-        Some(t) => t.format("%d %b %H:%M").to_string(),
+/// Long unbroken strings (tickets) need explicit break opportunities.
+fn break_anywhere(s: &str) -> String {
+    s.chars()
+        .enumerate()
+        .flat_map(|(i, c)| {
+            (i > 0 && i % 8 == 0)
+                .then_some('\u{200B}')
+                .into_iter()
+                .chain(std::iter::once(c))
+        })
+        .collect()
+}
+
+fn parse_relay(raw: &str) -> Option<RelayUrl> {
+    let ok_scheme = ["http://", "https://", "ws://", "wss://"]
+        .iter()
+        .any(|s| raw.starts_with(s));
+    let host = raw.split("://").nth(1)?.split('/').next()?;
+    (ok_scheme && host.contains('.') || host.starts_with("localhost"))
+        .then(|| raw.parse().ok())
+        .flatten()
+}
+
+fn local(ms: u64) -> Option<chrono::DateTime<chrono::Local>> {
+    use chrono::TimeZone;
+    chrono::Local.timestamp_millis_opt(ms as i64).single()
+}
+
+fn day_key(ms: u64) -> Option<chrono::NaiveDate> {
+    local(ms).map(|t| t.date_naive())
+}
+
+fn day_label(ms: u64) -> String {
+    let today = chrono::Local::now().date_naive();
+    match day_key(ms) {
+        Some(d) if d == today => "Today".into(),
+        Some(d) if Some(d) == today.pred_opt() => "Yesterday".into(),
+        Some(d) => d.format("%e %B %Y").to_string().trim().to_owned(),
         None => String::new(),
     }
 }
 
-fn tracing_log(reason: &str) {
-    eprintln!("budz: rejected message: {reason}");
+fn format_time(ms: u64) -> String {
+    local(ms)
+        .map(|t| t.format("%H:%M").to_string())
+        .unwrap_or_default()
 }
+
+use gpui::relative;

@@ -28,7 +28,16 @@ pub struct ChatMessage {
     pub room: String,
     pub author: EndpointId,
     pub author_name: Option<String>,
+    pub author_hue: Option<u16>,
     pub text: String,
+}
+
+/// Someone who has announced themselves in a space.
+#[derive(Debug, Clone)]
+pub struct Member {
+    pub id: EndpointId,
+    pub name: String,
+    pub hue: Option<u16>,
 }
 
 /// Something that happened, for the UI to render.
@@ -46,6 +55,7 @@ pub enum CoreEvent {
         space: SpaceId,
         peer: EndpointId,
         name: String,
+        hue: Option<u16>,
     },
     /// A new message, live or from sync. Sync can deliver old messages: sort by `id`.
     Message {

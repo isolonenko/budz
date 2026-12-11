@@ -4,7 +4,7 @@ use iroh::{EndpointAddr, RelayUrl};
 use iroh_gossip::TopicId;
 use serde::{Deserialize, Serialize};
 
-const PREFIX: &str = "budz1";
+const PREFIX: &str = "gbz1";
 
 /// Everything a newcomer needs to reach a space.
 ///

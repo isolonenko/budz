@@ -9,7 +9,7 @@ use iroh_gossip::TopicId;
 use rusqlite::{Connection, OptionalExtension, params};
 use ulid::Ulid;
 
-use crate::model::{ChatMessage, Room, SpaceInfo};
+use crate::model::{ChatMessage, Member, Room, SpaceInfo};
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS spaces (
@@ -39,6 +39,7 @@ CREATE TABLE IF NOT EXISTS names (
     topic   BLOB NOT NULL,
     author  BLOB NOT NULL,
     name    TEXT NOT NULL,
+    hue     INTEGER,
     PRIMARY KEY (topic, author)
 );
 CREATE TABLE IF NOT EXISTS peers (
@@ -69,6 +70,8 @@ impl Store {
 
     fn init(conn: Connection) -> anyhow::Result<Self> {
         conn.execute_batch(SCHEMA)?;
+        // Databases created before avatar hues existed lack the column.
+        let _ = conn.execute("ALTER TABLE names ADD COLUMN hue INTEGER", []);
         Ok(Self {
             conn: Mutex::new(conn),
         })
@@ -235,7 +238,7 @@ impl Store {
     ) -> anyhow::Result<Vec<ChatMessage>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT e.id, e.author, e.text, n.name FROM events e
+            "SELECT e.id, e.author, e.text, n.name, n.hue FROM events e
              LEFT JOIN names n ON n.topic = e.topic AND n.author = e.author
              WHERE e.topic = ?1 AND e.room = ?2 AND e.kind = 'chat'
              ORDER BY e.id DESC LIMIT ?3",
@@ -246,16 +249,18 @@ impl Store {
                 r.get::<_, Vec<u8>>(1)?,
                 r.get::<_, String>(2)?,
                 r.get::<_, Option<String>>(3)?,
+                r.get::<_, Option<i64>>(4)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (id, author, text, author_name) = row?;
+            let (id, author, text, author_name, hue) = row?;
             out.push(ChatMessage {
                 id: ulid_from(&id)?,
                 room: room.to_owned(),
                 author: key_from(&author)?,
                 author_name,
+                author_hue: hue.map(|h| h as u16),
                 text,
             });
         }
@@ -263,25 +268,62 @@ impl Store {
         Ok(out)
     }
 
-    /// Records a display name. Returns `true` if it changed.
-    pub fn set_name(&self, topic: TopicId, author: EndpointId, name: &str) -> anyhow::Result<bool> {
+    /// Records a display name and avatar hue. Returns `true` if either changed.
+    pub fn set_name(
+        &self,
+        topic: TopicId,
+        author: EndpointId,
+        name: &str,
+        hue: Option<u16>,
+    ) -> anyhow::Result<bool> {
         let changed = self.conn().execute(
-            "INSERT INTO names (topic, author, name) VALUES (?1, ?2, ?3)
-             ON CONFLICT (topic, author) DO UPDATE SET name = ?3 WHERE name != ?3",
-            params![topic.as_bytes(), author.as_bytes(), name],
+            "INSERT INTO names (topic, author, name, hue) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (topic, author) DO UPDATE SET name = ?3, hue = ?4
+             WHERE name != ?3 OR hue IS NOT ?4",
+            params![topic.as_bytes(), author.as_bytes(), name, hue],
         )?;
         Ok(changed == 1)
     }
 
-    pub fn name(&self, topic: TopicId, author: EndpointId) -> anyhow::Result<Option<String>> {
+    pub fn member(&self, topic: TopicId, author: EndpointId) -> anyhow::Result<Option<Member>> {
         Ok(self
             .conn()
             .query_row(
-                "SELECT name FROM names WHERE topic = ?1 AND author = ?2",
+                "SELECT name, hue FROM names WHERE topic = ?1 AND author = ?2",
                 params![topic.as_bytes(), author.as_bytes()],
-                |r| r.get(0),
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<i64>>(1)?)),
             )
-            .optional()?)
+            .optional()?
+            .map(|(name, hue)| Member {
+                id: author,
+                name,
+                hue: hue.map(|h| h as u16),
+            }))
+    }
+
+    /// Everyone who has announced a name in the space, by name.
+    pub fn members(&self, topic: TopicId) -> anyhow::Result<Vec<Member>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT author, name, hue FROM names WHERE topic = ?1 ORDER BY name COLLATE NOCASE",
+        )?;
+        let rows = stmt.query_map(params![topic.as_bytes()], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<i64>>(2)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (author, name, hue) = row?;
+            out.push(Member {
+                id: key_from(&author)?,
+                name,
+                hue: hue.map(|h| h as u16),
+            });
+        }
+        Ok(out)
     }
 
     pub fn touch_peer(&self, topic: TopicId, peer: EndpointId) -> anyhow::Result<()> {

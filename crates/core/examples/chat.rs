@@ -47,8 +47,10 @@ async fn main() -> anyhow::Result<()> {
     let mut relays = profile.relays();
     relays.extend(args.relay);
 
+    let identity = profile.identity()?;
     let (svc, mut events) = service::start(NodeConfig {
-        identity: profile.identity()?,
+        hue: profile.hue(&identity),
+        identity,
         name: name.clone(),
         relays,
         bind_port: 0,

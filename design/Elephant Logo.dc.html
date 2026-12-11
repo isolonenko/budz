@@ -1,0 +1,204 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<meta name="design_doc_mode" content="canvas">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;700&amp;display=swap">
+<style>
+html,body{margin:0;background:#141210;}
+a{color:#ee93b9;}
+a:hover{color:#f6b3cf;}
+</style>
+</helmet>
+<svg width="0" height="0" style="position:absolute;">
+  <defs>
+    <filter id="rough" x="-10%" y="-10%" width="120%" height="120%"><feTurbulence type="fractalNoise" baseFrequency="0.035" numOctaves="2" seed="4"></feTurbulence><feDisplacementMap in="SourceGraphic" scale="3.5"></feDisplacementMap></filter>
+    <clipPath id="bodyClip"><ellipse cx="125" cy="82" rx="55" ry="40"></ellipse></clipPath>
+    <clipPath id="headClipSide"><circle cx="70" cy="66" r="30"></circle></clipPath>
+    <clipPath id="headClipFront"><circle cx="60" cy="50" r="28"></circle></clipPath>
+
+    <symbol id="ele-side" viewBox="0 0 220 165">
+      <g filter="url(#rough)" stroke="#17140f" stroke-width="4" stroke-linejoin="round" stroke-linecap="round">
+        <ellipse cx="128" cy="150" rx="84" ry="8" fill="#17140f" stroke="none"></ellipse>
+        <rect x="156" y="98" width="20" height="46" rx="9" fill="#5a6383"></rect>
+        <rect x="96" y="98" width="20" height="46" rx="9" fill="#5a6383"></rect>
+        <path d="M176 78 Q190 92 184 110" fill="none" stroke-width="3.5"></path>
+        <ellipse cx="125" cy="82" rx="55" ry="40" fill="#6f7a99"></ellipse>
+        <g clip-path="url(#bodyClip)" stroke="none" fill="#9aa5c2">
+          <ellipse cx="112" cy="58" rx="20" ry="9"></ellipse>
+          <ellipse cx="154" cy="96" rx="22" ry="11"></ellipse>
+          <ellipse cx="102" cy="104" rx="13" ry="7"></ellipse>
+          <ellipse cx="162" cy="62" rx="10" ry="6"></ellipse>
+        </g>
+        <rect x="138" y="102" width="22" height="46" rx="9" fill="#6f7a99"></rect>
+        <rect x="78" y="102" width="22" height="46" rx="9" fill="#6f7a99"></rect>
+        <path d="M50 76 C38 96 36 118 44 132 Q48 141 37 141" fill="none" stroke-width="20"></path>
+        <path d="M50 76 C38 96 36 118 44 132 Q48 141 37 141" fill="none" stroke="#6f7a99" stroke-width="12"></path>
+        <circle cx="70" cy="66" r="30" fill="#6f7a99"></circle>
+        <g clip-path="url(#headClipSide)" stroke="none" fill="#9aa5c2"><ellipse cx="72" cy="46" rx="14" ry="7"></ellipse><ellipse cx="52" cy="82" rx="8" ry="5"></ellipse></g>
+        <ellipse cx="90" cy="68" rx="20" ry="27" transform="rotate(-12 90 68)" fill="#5a6383"></ellipse>
+        <ellipse cx="92" cy="70" rx="10" ry="16" transform="rotate(-12 92 70)" fill="#ee93b9" stroke="none"></ellipse>
+        <path d="M56 88 Q48 100 60 102" fill="#f4efe6" stroke-width="3"></path>
+        <circle cx="60" cy="58" r="7" fill="#f4efe6" stroke-width="3"></circle>
+        <circle cx="58" cy="58" r="3.2" fill="#17140f" stroke="none"></circle>
+      </g>
+    </symbol>
+
+    <symbol id="ele-sticker" viewBox="0 0 124 124">
+      <g filter="url(#rough)" stroke-linejoin="round" stroke-linecap="round">
+        <g transform="translate(5 5)" fill="#17140f" stroke="#17140f" stroke-width="4">
+          <circle cx="28" cy="52" r="22"></circle><circle cx="92" cy="52" r="22"></circle><circle cx="60" cy="50" r="28"></circle>
+          <path d="M60 62 L60 88 Q60 100 72 98" fill="none" stroke-width="20"></path>
+        </g>
+        <g stroke="#17140f" stroke-width="4">
+          <circle cx="28" cy="52" r="22" fill="#5a6383"></circle>
+          <circle cx="92" cy="52" r="22" fill="#5a6383"></circle>
+          <circle cx="27" cy="54" r="12" fill="#ee93b9" stroke="none"></circle>
+          <circle cx="93" cy="54" r="12" fill="#ee93b9" stroke="none"></circle>
+          <path d="M60 62 L60 88 Q60 100 72 98" fill="none" stroke-width="20"></path>
+          <path d="M60 62 L60 88 Q60 100 72 98" fill="none" stroke="#7d88a8" stroke-width="12"></path>
+          <circle cx="60" cy="50" r="28" fill="#7d88a8"></circle>
+          <g clip-path="url(#headClipFront)" stroke="none" fill="#a3aecb"><ellipse cx="70" cy="30" rx="12" ry="6"></ellipse><ellipse cx="44" cy="66" rx="7" ry="4"></ellipse></g>
+          <path d="M48 68 Q42 78 50 80" fill="#f4efe6" stroke-width="3"></path>
+          <path d="M72 68 Q78 78 70 80" fill="#f4efe6" stroke-width="3"></path>
+          <circle cx="50" cy="47" r="6.5" fill="#f4efe6" stroke-width="3"></circle>
+          <circle cx="70" cy="47" r="6.5" fill="#f4efe6" stroke-width="3"></circle>
+          <circle cx="52" cy="49" r="3" fill="#17140f" stroke="none"></circle>
+          <circle cx="68" cy="49" r="3" fill="#17140f" stroke="none"></circle>
+        </g>
+      </g>
+    </symbol>
+
+    <symbol id="ele-flat" viewBox="0 0 100 100">
+      <circle cx="21" cy="44" r="18" fill="#17140f"></circle>
+      <circle cx="79" cy="44" r="18" fill="#17140f"></circle>
+      <path d="M50 56 L50 78 Q50 88 60 86" fill="none" stroke="#17140f" stroke-width="13" stroke-linecap="round"></path>
+      <circle cx="50" cy="43" r="24" fill="#17140f" stroke="#ee93b9" stroke-width="4"></circle>
+      <circle cx="42" cy="42" r="3.8" fill="#ee93b9"></circle>
+      <circle cx="58" cy="42" r="3.8" fill="#ee93b9"></circle>
+    </symbol>
+
+    <symbol id="ele-line" viewBox="0 0 100 100">
+      <g fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M33 33 A17 17 0 1 0 31 60"></path>
+        <path d="M67 33 A17 17 0 1 1 69 60"></path>
+        <circle cx="50" cy="44" r="21"></circle>
+        <path d="M50 65 L50 78 Q50 87 59 86"></path>
+      </g>
+      <circle cx="43" cy="42" r="3.5" fill="currentColor"></circle>
+      <circle cx="57" cy="42" r="3.5" fill="currentColor"></circle>
+    </symbol>
+  </defs>
+</svg>
+
+<div style="min-height:100vh; padding:48px; box-sizing:border-box; font-family:'Instrument Sans', system-ui, sans-serif; color:#efe9e1; display:flex; flex-direction:column; gap:32px;">
+  <div style="display:flex; flex-direction:column; gap:6px; max-width:760px;">
+    <div style="font-size:24px; font-weight:600;">GameBudz: elephant mark explorations</div>
+    <div style="font-size:14px; color:#b8b0a6; line-height:1.5;">Vector sketches made from circles and thick strokes: cut-paper shapes, dark outline, two-tone patches and a hard shadow, after the reference. The pink is the new default accent. Each option is shown large, then at 64, 32 and 20px on dark and light.</div>
+  </div>
+
+  <section style="display:flex; flex-direction:column; gap:16px;">
+    <div style="font-family:'JetBrains Mono', monospace; font-size:12px; color:#8f877d;">Turn 3 · two elephants on a white floor</div>
+    <div style="display:flex; flex-wrap:wrap; gap:24px; align-items:flex-start;">
+      <div id="3a" style="width:340px; display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; align-items:center; gap:8px;"><span style="font-family:'JetBrains Mono', monospace; font-size:11px; font-weight:700; padding:2px 7px; border-radius:5px; background:#b0cf45; color:#17140f;">3a</span><span style="font-weight:600;">Pair, walking</span></div>
+        <div style="height:240px; border-radius:12px; background:#211e1b; display:flex; align-items:center; justify-content:center;"><img src="assets/gamebudz-icon-pair.svg" alt="Two elephants walking" style="width:184px; height:184px;"></div>
+        <div style="display:flex; gap:8px;">
+          <div style="flex:1; height:84px; border-radius:10px; background:#211e1b; display:flex; align-items:center; justify-content:space-evenly;"><img src="assets/gamebudz-icon-pair.svg" style="width:56px; height:56px;"><img src="assets/gamebudz-icon-pair.svg" style="width:32px; height:32px;"><img src="assets/gamebudz-icon-pair.svg" style="width:20px; height:20px;"></div>
+          <div style="flex:1; height:84px; border-radius:10px; background:#f3efe9; display:flex; align-items:center; justify-content:space-evenly;"><img src="assets/gamebudz-icon-pair.svg" style="width:56px; height:56px;"><img src="assets/gamebudz-icon-pair.svg" style="width:32px; height:32px;"><img src="assets/gamebudz-icon-pair.svg" style="width:20px; height:20px;"></div>
+        </div>
+        <div style="font-size:13px; color:#b8b0a6; line-height:1.5;">A big elephant in front with a smaller one following further back, on a tilted white floor so the pair recedes in perspective. Both cast hard shadows. Reads well from 56px up. For the 16–20px tray icon, <a href="#2a">2a</a> is still the safer pick.</div>
+      </div>
+    </div>
+  </section>
+
+  <section style="display:flex; flex-direction:column; gap:16px;">
+    <div style="font-family:'JetBrains Mono', monospace; font-size:12px; color:#8f877d;">Turn 2 · flat lime tile + cut-paper elephant</div>
+    <div style="display:flex; flex-wrap:wrap; gap:24px; align-items:flex-start;">
+      <div id="2a" style="width:340px; display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; align-items:center; gap:8px;"><span style="font-family:'JetBrains Mono', monospace; font-size:11px; font-weight:700; padding:2px 7px; border-radius:5px; background:#b0cf45; color:#17140f;">2a</span><span style="font-weight:600;">Head tile</span><span style="font-size:12px; color:#8f877d;">used in the prototype</span></div>
+        <div style="height:240px; border-radius:12px; background:#211e1b; display:flex; align-items:center; justify-content:center;"><img src="assets/gamebudz-icon.svg" alt="GameBudz icon" style="width:168px; height:168px;"></div>
+        <div style="display:flex; gap:8px;">
+          <div style="flex:1; height:84px; border-radius:10px; background:#211e1b; display:flex; align-items:center; justify-content:space-evenly;"><img src="assets/gamebudz-icon.svg" style="width:56px; height:56px;"><img src="assets/gamebudz-icon.svg" style="width:32px; height:32px;"><img src="assets/gamebudz-icon.svg" style="width:20px; height:20px;"></div>
+          <div style="flex:1; height:84px; border-radius:10px; background:#f3efe9; display:flex; align-items:center; justify-content:space-evenly;"><img src="assets/gamebudz-icon.svg" style="width:56px; height:56px;"><img src="assets/gamebudz-icon.svg" style="width:32px; height:32px;"><img src="assets/gamebudz-icon.svg" style="width:20px; height:20px;"></div>
+        </div>
+        <div style="font-size:13px; color:#b8b0a6; line-height:1.5;">Lime tile with pale polka dots like the reference background. The elephant is cut paper with a black outline, two-tone patches and a hard offset shadow. The pink inner ears echo the magenta snail.</div>
+      </div>
+      <div id="2b" style="width:340px; display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; align-items:center; gap:8px;"><span style="font-family:'JetBrains Mono', monospace; font-size:11px; font-weight:700; padding:2px 7px; border-radius:5px; background:#b0cf45; color:#17140f;">2b</span><span style="font-weight:600;">Side tile</span></div>
+        <div style="height:240px; border-radius:12px; background:#211e1b; display:flex; align-items:center; justify-content:center;"><img src="assets/gamebudz-icon-side.svg" alt="GameBudz icon, side view" style="width:168px; height:168px;"></div>
+        <div style="display:flex; gap:8px;">
+          <div style="flex:1; height:84px; border-radius:10px; background:#211e1b; display:flex; align-items:center; justify-content:space-evenly;"><img src="assets/gamebudz-icon-side.svg" style="width:56px; height:56px;"><img src="assets/gamebudz-icon-side.svg" style="width:32px; height:32px;"><img src="assets/gamebudz-icon-side.svg" style="width:20px; height:20px;"></div>
+          <div style="flex:1; height:84px; border-radius:10px; background:#f3efe9; display:flex; align-items:center; justify-content:space-evenly;"><img src="assets/gamebudz-icon-side.svg" style="width:56px; height:56px;"><img src="assets/gamebudz-icon-side.svg" style="width:32px; height:32px;"><img src="assets/gamebudz-icon-side.svg" style="width:20px; height:20px;"></div>
+        </div>
+        <div style="font-size:13px; color:#b8b0a6; line-height:1.5;">The full-body elephant on a lime and paper ground with a cast shadow, closest to the TV-ident framing. It gets muddy below 32px.</div>
+      </div>
+    </div>
+  </section>
+
+  <section style="display:flex; flex-direction:column; gap:16px;">
+    <div style="font-family:'JetBrains Mono', monospace; font-size:12px; color:#8f877d;">Turn 1</div>
+    <div style="display:flex; flex-wrap:wrap; gap:24px; align-items:flex-start;">
+
+      <div id="1a" style="width:340px; display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; align-items:center; gap:8px;"><span style="font-family:'JetBrains Mono', monospace; font-size:11px; font-weight:700; padding:2px 7px; border-radius:5px; background:#ee93b9; color:#17140f;">1a</span><span style="font-weight:600;">Cut-out, side view</span></div>
+        <div style="height:240px; border-radius:12px; background:#cfe3ec; display:flex; align-items:center; justify-content:center; position:relative; overflow:hidden;">
+          <div style="position:absolute; left:24px; top:22px; width:44px; height:44px; border-radius:50%; background:#f4efe6;"></div>
+          <div style="position:absolute; right:40px; top:40px; width:30px; height:30px; border-radius:50%; background:#f4efe6;"></div>
+          <svg viewBox="0 0 220 165" style="width:270px; height:203px; position:relative;"><use href="#ele-side"></use></svg>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <div style="flex:1; height:84px; border-radius:10px; background:#211e1b; display:flex; align-items:center; justify-content:space-evenly;"><svg viewBox="0 0 220 165" style="width:64px; height:48px;"><use href="#ele-side"></use></svg><svg viewBox="0 0 220 165" style="width:32px; height:24px;"><use href="#ele-side"></use></svg><svg viewBox="0 0 220 165" style="width:20px; height:15px;"><use href="#ele-side"></use></svg></div>
+          <div style="flex:1; height:84px; border-radius:10px; background:#f3efe9; display:flex; align-items:center; justify-content:space-evenly;"><svg viewBox="0 0 220 165" style="width:64px; height:48px;"><use href="#ele-side"></use></svg><svg viewBox="0 0 220 165" style="width:32px; height:24px;"><use href="#ele-side"></use></svg><svg viewBox="0 0 220 165" style="width:20px; height:15px;"><use href="#ele-side"></use></svg></div>
+        </div>
+        <div style="font-size:13px; color:#b8b0a6; line-height:1.5;">Closest to the reference. Works for onboarding, empty states and the About screen. Too detailed below 48px, so pair it with <a href="#1b">1b</a> or <a href="#1c">1c</a> for the app icon.</div>
+      </div>
+
+      <div id="1b" style="width:340px; display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; align-items:center; gap:8px;"><span style="font-family:'JetBrains Mono', monospace; font-size:11px; font-weight:700; padding:2px 7px; border-radius:5px; background:#ee93b9; color:#17140f;">1b</span><span style="font-weight:600;">Sticker head</span></div>
+        <div style="height:240px; border-radius:12px; background:#ee93b9; display:flex; align-items:center; justify-content:center;">
+          <svg viewBox="0 0 124 124" style="width:190px; height:190px;"><use href="#ele-sticker"></use></svg>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <div style="flex:1; height:84px; border-radius:10px; background:#211e1b; display:flex; align-items:center; justify-content:space-evenly;"><svg viewBox="0 0 124 124" style="width:56px; height:56px;"><use href="#ele-sticker"></use></svg><svg viewBox="0 0 124 124" style="width:32px; height:32px;"><use href="#ele-sticker"></use></svg><svg viewBox="0 0 124 124" style="width:20px; height:20px;"><use href="#ele-sticker"></use></svg></div>
+          <div style="flex:1; height:84px; border-radius:10px; background:#f3efe9; display:flex; align-items:center; justify-content:space-evenly;"><svg viewBox="0 0 124 124" style="width:56px; height:56px;"><use href="#ele-sticker"></use></svg><svg viewBox="0 0 124 124" style="width:32px; height:32px;"><use href="#ele-sticker"></use></svg><svg viewBox="0 0 124 124" style="width:20px; height:20px;"><use href="#ele-sticker"></use></svg></div>
+        </div>
+        <div style="font-size:13px; color:#b8b0a6; line-height:1.5;">The same cut-paper treatment on a front-facing head. Big round ears keep it readable at 32px. A good candidate for the rail mark and the dock icon.</div>
+      </div>
+
+      <div id="1c" style="width:340px; display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; align-items:center; gap:8px;"><span style="font-family:'JetBrains Mono', monospace; font-size:11px; font-weight:700; padding:2px 7px; border-radius:5px; background:#ee93b9; color:#17140f;">1c</span><span style="font-weight:600;">Flat icon tile</span></div>
+        <div style="height:240px; border-radius:12px; background:#211e1b; display:flex; align-items:center; justify-content:center;">
+          <div style="width:150px; height:150px; border-radius:34px; background:#ee93b9; display:flex; align-items:center; justify-content:center;"><svg viewBox="0 0 100 100" style="width:118px; height:118px;"><use href="#ele-flat"></use></svg></div>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <div style="flex:1; height:84px; border-radius:10px; background:#211e1b; display:flex; align-items:center; justify-content:space-evenly;"><div style="width:56px; height:56px; border-radius:13px; background:#ee93b9; display:flex; align-items:center; justify-content:center;"><svg viewBox="0 0 100 100" style="width:44px; height:44px;"><use href="#ele-flat"></use></svg></div><div style="width:32px; height:32px; border-radius:8px; background:#ee93b9; display:flex; align-items:center; justify-content:center;"><svg viewBox="0 0 100 100" style="width:26px; height:26px;"><use href="#ele-flat"></use></svg></div><div style="width:20px; height:20px; border-radius:5px; background:#ee93b9; display:flex; align-items:center; justify-content:center;"><svg viewBox="0 0 100 100" style="width:17px; height:17px;"><use href="#ele-flat"></use></svg></div></div>
+          <div style="flex:1; height:84px; border-radius:10px; background:#f3efe9; display:flex; align-items:center; justify-content:space-evenly;"><div style="width:56px; height:56px; border-radius:13px; background:#ee93b9; display:flex; align-items:center; justify-content:center;"><svg viewBox="0 0 100 100" style="width:44px; height:44px;"><use href="#ele-flat"></use></svg></div><div style="width:32px; height:32px; border-radius:8px; background:#ee93b9; display:flex; align-items:center; justify-content:center;"><svg viewBox="0 0 100 100" style="width:26px; height:26px;"><use href="#ele-flat"></use></svg></div><div style="width:20px; height:20px; border-radius:5px; background:#ee93b9; display:flex; align-items:center; justify-content:center;"><svg viewBox="0 0 100 100" style="width:17px; height:17px;"><use href="#ele-flat"></use></svg></div></div>
+        </div>
+        <div style="font-size:13px; color:#b8b0a6; line-height:1.5;">A one-colour silhouette with the face knocked out, in the spirit of a mascot glyph. The sharpest option at 16–20px, for the tray icon and favicon.</div>
+      </div>
+
+      <div id="1d" style="width:340px; display:flex; flex-direction:column; gap:12px;">
+        <div style="display:flex; align-items:center; gap:8px;"><span style="font-family:'JetBrains Mono', monospace; font-size:11px; font-weight:700; padding:2px 7px; border-radius:5px; background:#ee93b9; color:#17140f;">1d</span><span style="font-weight:600;">Monoline + wordmark</span></div>
+        <div style="height:240px; border-radius:12px; background:#211e1b; display:flex; align-items:center; justify-content:center; gap:14px; color:#ee93b9;">
+          <svg viewBox="0 0 100 100" style="width:84px; height:84px;"><use href="#ele-line"></use></svg>
+          <span style="font-family:'JetBrains Mono', monospace; font-size:28px; font-weight:700; color:#efe9e1; letter-spacing:-0.02em;">gamebudz</span>
+        </div>
+        <div style="display:flex; gap:8px;">
+          <div style="flex:1; height:84px; border-radius:10px; background:#211e1b; display:flex; align-items:center; justify-content:space-evenly; color:#ee93b9;"><svg viewBox="0 0 100 100" style="width:56px; height:56px;"><use href="#ele-line"></use></svg><svg viewBox="0 0 100 100" style="width:32px; height:32px;"><use href="#ele-line"></use></svg><svg viewBox="0 0 100 100" style="width:20px; height:20px;"><use href="#ele-line"></use></svg></div>
+          <div style="flex:1; height:84px; border-radius:10px; background:#f3efe9; display:flex; align-items:center; justify-content:space-evenly; color:#17140f;"><svg viewBox="0 0 100 100" style="width:56px; height:56px;"><use href="#ele-line"></use></svg><svg viewBox="0 0 100 100" style="width:32px; height:32px;"><use href="#ele-line"></use></svg><svg viewBox="0 0 100 100" style="width:20px; height:20px;"><use href="#ele-line"></use></svg></div>
+        </div>
+        <div style="font-size:13px; color:#b8b0a6; line-height:1.5;">A quiet line icon that matches the code-editor UI and the mono type. The least playful option.</div>
+      </div>
+    </div>
+  </section>
+</div>
+</x-dc>
+</body>
+</html>

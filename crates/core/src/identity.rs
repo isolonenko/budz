@@ -91,6 +91,40 @@ impl Profile {
         Ok(std::fs::write(self.dir.join("name.txt"), name.trim())?)
     }
 
+    /// Avatar hue 0–359; derived from the key until the user picks one.
+    pub fn hue(&self, identity: &Identity) -> u16 {
+        self.pref("hue")
+            .and_then(|h| h.parse::<u16>().ok())
+            .map(|h| h % 360)
+            .unwrap_or_else(|| (u32::from(identity.public().as_bytes()[0]) * 360 / 256) as u16)
+    }
+
+    /// A `key=value` preference from `prefs.txt`.
+    pub fn pref(&self, key: &str) -> Option<String> {
+        let text = std::fs::read_to_string(self.dir.join("prefs.txt")).ok()?;
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim().to_owned())
+    }
+
+    pub fn set_pref(&self, key: &str, value: &str) -> anyhow::Result<()> {
+        let path = self.dir.join("prefs.txt");
+        let text = std::fs::read_to_string(&path).unwrap_or_default();
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter(|l| l.split_once('=').is_none_or(|(k, _)| k.trim() != key))
+            .map(str::to_owned)
+            .collect();
+        lines.push(format!("{key}={value}"));
+        Ok(std::fs::write(path, lines.join("\n") + "\n")?)
+    }
+
+    pub fn set_relays(&self, relays: &[iroh::RelayUrl]) -> anyhow::Result<()> {
+        let text: String = relays.iter().map(|r| format!("{r}\n")).collect();
+        Ok(std::fs::write(self.dir.join("relays.txt"), text)?)
+    }
+
     /// Relays from `relays.txt` (one URL per line) and `BUDZ_RELAYS` (space-separated).
     pub fn relays(&self) -> Vec<iroh::RelayUrl> {
         let file = std::fs::read_to_string(self.dir.join("relays.txt")).unwrap_or_default();

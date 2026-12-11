@@ -5,7 +5,8 @@
 use tokio::sync::mpsc;
 
 use crate::{
-    ChatMessage, CoreEvent, Node, NodeConfig, Room, RoomKind, SpaceId, SpaceInfo, SpaceTicket,
+    ChatMessage, CoreEvent, Member, Node, NodeConfig, Room, RoomKind, SpaceId, SpaceInfo,
+    SpaceTicket,
 };
 
 const HISTORY_LIMIT: usize = 500;
@@ -41,6 +42,7 @@ pub enum Command {
 pub struct SpaceSnapshot {
     pub info: SpaceInfo,
     pub rooms: Vec<Room>,
+    pub members: Vec<Member>,
 }
 
 #[derive(Debug)]
@@ -138,6 +140,7 @@ async fn run(
 fn snapshot(node: &Node, info: SpaceInfo) -> anyhow::Result<SpaceSnapshot> {
     Ok(SpaceSnapshot {
         rooms: node.rooms(info.id)?,
+        members: node.members(info.id)?,
         info,
     })
 }

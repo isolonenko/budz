@@ -14,7 +14,7 @@ use gpui::{
 };
 use unicode_segmentation::*;
 
-use crate::theme;
+use crate::theme::ActiveTheme;
 
 actions!(
     text_input,
@@ -281,6 +281,7 @@ impl TextInput {
         self.last_bounds = None;
         self.is_selecting = false;
         window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(Changed);
         cx.notify();
     }
 }
@@ -366,6 +367,7 @@ impl EntityInputHandler for TextInput {
         self.selection_reversed = false;
         self.marked_range.take();
         window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(Changed);
         cx.notify();
     }
 
@@ -404,6 +406,7 @@ impl EntityInputHandler for TextInput {
         self.selection_reversed = false;
 
         window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(Changed);
         cx.notify();
     }
 
@@ -511,7 +514,7 @@ impl Element for TextElement {
         let style = window.text_style();
 
         let (display_text, text_color) = if content.is_empty() {
-            (input.placeholder.clone(), theme::TEXT_MUTED.into())
+            (input.placeholder.clone(), cx.theme().text3.into())
         } else {
             (content, style.color)
         };
@@ -565,7 +568,7 @@ impl Element for TextElement {
                         point(bounds.left() + cursor_pos, bounds.top()),
                         size(px(2.), bounds.bottom() - bounds.top()),
                     ),
-                    theme::ACCENT,
+                    cx.theme().accent,
                 )),
             )
         } else {
@@ -581,7 +584,7 @@ impl Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    theme::SELECTION,
+                    cx.theme().accent_soft,
                 )),
                 None,
             )
@@ -664,7 +667,6 @@ impl Render for TextInput {
             .w_full()
             .line_height(px(20.))
             .text_size(px(14.))
-            .text_color(theme::TEXT)
             .child(
                 div()
                     .h(px(20.))
@@ -683,7 +685,11 @@ impl Focusable for TextInput {
 /// Emitted when the user presses Enter.
 pub struct Submit;
 
+/// Emitted whenever the content changes.
+pub struct Changed;
+
 impl EventEmitter<Submit> for TextInput {}
+impl EventEmitter<Changed> for TextInput {}
 
 impl TextInput {
     pub fn new(placeholder: impl Into<SharedString>, cx: &mut Context<Self>) -> Self {
@@ -702,6 +708,23 @@ impl TextInput {
 
     pub fn text(&self) -> &str {
         &self.content
+    }
+
+    pub fn is_focused(&self, window: &Window) -> bool {
+        self.focus_handle.is_focused(window)
+    }
+
+    pub fn set_text(&mut self, text: &str, window: &Window, cx: &mut Context<Self>) {
+        self.content = text.to_owned().into();
+        self.selected_range = self.content.len()..self.content.len();
+        self.marked_range = None;
+        window.notify_text_input_changed(&self.focus_handle);
+        cx.emit(Changed);
+        cx.notify();
+    }
+
+    pub fn set_placeholder(&mut self, placeholder: impl Into<SharedString>) {
+        self.placeholder = placeholder.into();
     }
 
     fn enter(&mut self, _: &Enter, _: &mut Window, cx: &mut Context<Self>) {

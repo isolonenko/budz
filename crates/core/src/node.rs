@@ -26,7 +26,7 @@ use ulid::Ulid;
 
 use crate::{
     Identity, SpaceTicket,
-    model::{ChatMessage, CoreEvent, Room, SpaceId, SpaceInfo},
+    model::{ChatMessage, CoreEvent, Member, Room, SpaceId, SpaceInfo},
     store::Store,
 };
 
@@ -39,6 +39,8 @@ const REJOIN_PEERS: usize = 8;
 pub struct NodeConfig {
     pub identity: Identity,
     pub name: String,
+    /// Avatar hue 0–359 announced with the name.
+    pub hue: u16,
     /// Relays to use, in addition to those stored with joined spaces.
     /// n0's public relays and discovery are never used.
     pub relays: Vec<RelayUrl>,
@@ -54,6 +56,7 @@ struct Inner {
     lookup: MemoryLookup,
     identity: Identity,
     name: String,
+    hue: u16,
     relays: Mutex<Vec<RelayUrl>>,
     store: Store,
     events: mpsc::Sender<CoreEvent>,
@@ -100,6 +103,7 @@ impl Node {
             lookup,
             identity: cfg.identity,
             name: cfg.name,
+            hue: cfg.hue,
             relays: Mutex::new(relays),
             store,
             events: events_tx,
@@ -136,6 +140,10 @@ impl Node {
         limit: usize,
     ) -> anyhow::Result<Vec<ChatMessage>> {
         self.inner.store.history(space, room, limit)
+    }
+
+    pub fn members(&self, space: SpaceId) -> anyhow::Result<Vec<Member>> {
+        self.inner.store.members(space)
     }
 
     pub fn space(&self, id: SpaceId) -> Option<Space> {
@@ -206,7 +214,8 @@ impl Inner {
             return Ok(space.clone());
         }
         // Gossip never echoes our own Hello back, so record our name directly.
-        self.store.set_name(topic, self.endpoint.id(), &self.name)?;
+        self.store
+            .set_name(topic, self.endpoint.id(), &self.name, Some(self.hue))?;
         // Make known peers dialable through our relays.
         let relays = self.relays.lock().unwrap().clone();
         for peer in &bootstrap {
@@ -235,31 +244,29 @@ impl Inner {
     async fn ingest(&self, topic: TopicId, bytes: &[u8]) -> anyhow::Result<()> {
         let (author, payload) = verify(bytes)?;
         match payload {
-            Payload::Hello { name } => {
-                if self.store.set_name(topic, author, &name)? {
-                    self.emit(CoreEvent::PeerNamed {
-                        space: topic,
-                        peer: author,
-                        name,
-                    })
-                    .await;
-                }
+            Payload::Hello { name } => self.named(topic, author, name, None).await?,
+            Payload::Presence { name, hue } => {
+                self.named(topic, author, name, Some(hue % 360)).await?
             }
             Payload::Event(Event { id, body }) => {
                 if !self.store.insert_event(topic, author, id, &body, bytes)? {
                     return Ok(());
                 }
                 let event = match body {
-                    EventBody::Chat { room, text } => CoreEvent::Message {
-                        space: topic,
-                        message: ChatMessage {
-                            id,
-                            room,
-                            author,
-                            author_name: self.store.name(topic, author)?,
-                            text,
-                        },
-                    },
+                    EventBody::Chat { room, text } => {
+                        let member = self.store.member(topic, author)?;
+                        CoreEvent::Message {
+                            space: topic,
+                            message: ChatMessage {
+                                id,
+                                room,
+                                author,
+                                author_name: member.as_ref().map(|m| m.name.clone()),
+                                author_hue: member.and_then(|m| m.hue),
+                                text,
+                            },
+                        }
+                    }
                     EventBody::CreateRoom { room, name, kind } => CoreEvent::RoomCreated {
                         space: topic,
                         room: Room {
@@ -281,6 +288,25 @@ impl Inner {
                 };
                 self.emit(event).await;
             }
+        }
+        Ok(())
+    }
+
+    async fn named(
+        &self,
+        topic: TopicId,
+        peer: EndpointId,
+        name: String,
+        hue: Option<u16>,
+    ) -> anyhow::Result<()> {
+        if self.store.set_name(topic, peer, &name, hue)? {
+            self.emit(CoreEvent::PeerNamed {
+                space: topic,
+                peer,
+                name,
+                hue,
+            })
+            .await;
         }
         Ok(())
     }
@@ -407,8 +433,9 @@ impl Space {
     }
 
     async fn announce(&self) -> anyhow::Result<()> {
-        let bytes = self.inner.sign(&Payload::Hello {
+        let bytes = self.inner.sign(&Payload::Presence {
             name: self.inner.name.clone(),
+            hue: self.inner.hue,
         });
         self.sender.broadcast(bytes.into()).await?;
         Ok(())

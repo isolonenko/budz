@@ -1,144 +1,156 @@
+mod assets;
+mod components;
 mod input;
+mod onboarding;
+mod prefs;
 mod theme;
 mod workspace;
 
+use std::rc::Rc;
+
 use budz_core::{NodeConfig, Profile, service};
 use gpui::{
-    App, Bounds, Context, Entity, Focusable, KeyBinding, Subscription, TitlebarOptions, Window,
-    WindowBounds, WindowOptions, actions, div, point, prelude::*, px, size,
+    App, Bounds, Context, Entity, KeyBinding, Subscription, TitlebarOptions, Window, WindowBounds,
+    WindowOptions, actions, div, point, prelude::*, px, size,
 };
 use gpui_platform::application;
 
 use crate::{
-    input::{Submit, TextInput},
-    workspace::Workspace,
+    onboarding::{Onboarding, OnboardingEvent, Step},
+    prefs::Prefs,
+    theme::{ActiveTheme, Theme},
+    workspace::{Dismiss, Workspace, apply_theme},
 };
 
 actions!(budz, [Quit]);
 
 enum Screen {
-    Onboarding {
-        name: Entity<TextInput>,
-        _sub: Subscription,
-    },
+    /// First run: pick a name before networking starts.
+    Welcome(Entity<Onboarding>, #[allow(dead_code)] Subscription),
     Main(Entity<Workspace>),
-    /// Startup failed; `Root::error` explains why.
-    Failed,
+    Failed(String),
 }
 
 struct Root {
-    profile: Profile,
+    profile: Rc<Profile>,
     screen: Screen,
-    error: Option<String>,
+    _appearance: Subscription,
 }
 
 impl Root {
     fn new(profile: Profile, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut root = Self {
-            profile,
-            screen: Screen::Failed,
-            error: None,
-        };
-        root.screen = match root.profile.name() {
-            Some(name) => root.start(name, window, cx),
+        let profile = Rc::new(profile);
+        let appearance = cx.observe_window_appearance(window, |this: &mut Self, window, cx| {
+            apply_theme(&Prefs::load(&this.profile), window, cx);
+        });
+        let screen = match profile.name() {
+            Some(name) => Self::start(&profile, name, window, cx),
             None => {
-                let name = cx.new(|cx| TextInput::new("Your name", cx));
+                let hue = profile.identity().map(|id| profile.hue(&id)).unwrap_or(0);
+                let ob =
+                    cx.new(|cx| Onboarding::new(Step::Name, String::new(), hue, false, window, cx));
                 let sub = cx.subscribe_in(
-                    &name,
+                    &ob,
                     window,
-                    |this: &mut Self, input, _: &Submit, window, cx| {
-                        let name = input.read(cx).text().trim().to_owned();
-                        if name.is_empty() {
-                            return;
-                        }
-                        if let Err(e) = this.profile.set_name(&name) {
-                            this.error = Some(format!("{e:#}"));
+                    |this: &mut Self, _, ev: &OnboardingEvent, window, cx| {
+                        if let OnboardingEvent::Named { name, hue } = ev {
+                            let saved = this
+                                .profile
+                                .set_name(name)
+                                .and_then(|()| this.profile.set_pref("hue", &hue.to_string()));
+                            this.screen = match saved {
+                                Ok(()) => Self::start(&this.profile, name.clone(), window, cx),
+                                Err(e) => Screen::Failed(format!("{e:#}")),
+                            };
                             cx.notify();
-                            return;
                         }
-                        this.screen = this.start(name, window, cx);
-                        cx.notify();
                     },
                 );
-                window.focus(&name.focus_handle(cx), cx);
-                Screen::Onboarding { name, _sub: sub }
+                Screen::Welcome(ob, sub)
             }
         };
-        root
+        Self {
+            profile,
+            screen,
+            _appearance: appearance,
+        }
     }
 
-    fn start(&mut self, name: String, window: &mut Window, cx: &mut Context<Self>) -> Screen {
-        let identity = match self.profile.identity() {
+    fn start(
+        profile: &Rc<Profile>,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Screen {
+        let identity = match profile.identity() {
             Ok(id) => id,
-            Err(e) => {
-                self.error = Some(format!("identity: {e:#}"));
-                return Screen::Failed;
-            }
+            Err(e) => return Screen::Failed(format!("identity: {e:#}")),
         };
+        let hue = profile.hue(&identity);
         let (svc, events) = service::start(NodeConfig {
             identity,
             name: name.clone(),
-            relays: self.profile.relays(),
+            hue,
+            relays: profile.relays(),
             bind_port: 0,
-            data_dir: Some(self.profile.dir.clone()),
+            data_dir: Some(profile.dir.clone()),
         });
-        Screen::Main(cx.new(|cx| Workspace::new(svc, events, name, window, cx)))
+        let profile = profile.clone();
+        Screen::Main(cx.new(|cx| Workspace::new(svc, events, profile, name, hue, window, cx)))
     }
 }
 
 impl Render for Root {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme().clone();
         let base = div()
             .size_full()
-            .bg(theme::BG_MAIN)
-            .text_color(theme::TEXT)
-            .text_size(px(14.));
+            .bg(t.bg2)
+            .text_color(t.text)
+            .font_family("Instrument Sans")
+            .text_size(px(13.));
         match &self.screen {
             Screen::Main(ws) => base.child(ws.clone()),
-            Screen::Failed => base
+            Screen::Welcome(ob, _) => base
+                .flex()
+                .flex_col()
+                .child(welcome_titlebar(&t))
+                .child(div().flex_1().child(ob.clone())),
+            Screen::Failed(e) => base
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_color(theme::ERROR)
-                .child(self.error.clone().unwrap_or_default()),
-            Screen::Onboarding { name, .. } => base.flex().items_center().justify_center().child(
-                div()
-                    .w(px(360.))
-                    .p(px(24.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(12.))
-                    .bg(theme::BG_SIDEBAR)
-                    .border_1()
-                    .border_color(theme::BORDER)
-                    .rounded(px(10.))
-                    .child(div().text_size(px(20.)).child("Welcome to budz"))
-                    .child(
-                        div()
-                            .text_color(theme::TEXT_DIM)
-                            .child("Pick a display name. No account, no email."),
-                    )
-                    .child(
-                        div()
-                            .px(px(10.))
-                            .py(px(8.))
-                            .bg(theme::BG_INPUT)
-                            .rounded(px(6.))
-                            .child(name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_color(theme::TEXT_MUTED)
-                            .child("Press Enter to continue"),
-                    )
-                    .children(
-                        self.error
-                            .clone()
-                            .map(|e| div().text_color(theme::ERROR).child(e)),
-                    ),
-            ),
+                .text_color(t.danger_text)
+                .child(e.clone()),
         }
     }
+}
+
+fn welcome_titlebar(t: &Theme) -> impl IntoElement {
+    div()
+        .h(px(32.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .pl(px(76.))
+        .pr(px(12.))
+        .bg(t.bg0)
+        .border_b_1()
+        .border_color(t.border)
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
+            window.start_window_move()
+        })
+        .child(components::logo(18.))
+        .child(
+            div()
+                .flex_1()
+                .flex()
+                .justify_center()
+                .text_size(px(12.))
+                .text_color(t.text3)
+                .child("GameBudz"),
+        )
 }
 
 fn main() {
@@ -149,25 +161,40 @@ fn main() {
             std::process::exit(1);
         }
     };
-    application().run(move |cx: &mut App| {
-        input::bind_keys(cx);
-        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.on_action(|_: &Quit, cx| cx.quit());
+    application()
+        .with_assets(assets::Assets)
+        .run(move |cx: &mut App| {
+            if let Err(e) = assets::load_fonts(cx) {
+                eprintln!("budz: loading fonts: {e:#}");
+            }
+            let prefs = Prefs::load(&profile);
+            // "Match system" is resolved once the window exists.
+            cx.set_global(Theme::new(prefs.mode != theme::Mode::Light, prefs.accent));
+            input::bind_keys(cx);
+            cx.bind_keys([
+                KeyBinding::new("cmd-q", Quit, None),
+                KeyBinding::new("escape", Dismiss, Some("Workspace")),
+            ]);
+            cx.on_action(|_: &Quit, cx| cx.quit());
 
-        let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(TitlebarOptions {
-                    title: Some("budz".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(14.), px(14.))),
-                }),
-                ..Default::default()
-            },
-            move |window, cx| cx.new(|cx| Root::new(profile, window, cx)),
-        )
-        .detach_and_log_err(cx);
-        cx.activate(true);
-    });
+            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitlebarOptions {
+                        title: Some("GameBudz".into()),
+                        appears_transparent: true,
+                        traffic_light_position: Some(point(px(12.), px(10.))),
+                    }),
+                    window_min_size: Some(size(px(960.), px(600.))),
+                    ..Default::default()
+                },
+                move |window, cx| {
+                    apply_theme(&prefs, window, cx);
+                    cx.new(|cx| Root::new(profile, window, cx))
+                },
+            )
+            .detach_and_log_err(cx);
+            cx.activate(true);
+        });
 }

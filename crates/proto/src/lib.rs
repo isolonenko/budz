@@ -21,6 +21,9 @@ pub enum Payload {
     Hello { name: String },
     /// Something that is stored and synced.
     Event(Event),
+    /// Display name plus avatar hue (0–359). Supersedes `Hello`, which is
+    /// still decoded from older peers. Appended last to keep postcard indices stable.
+    Presence { name: String, hue: u16 },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

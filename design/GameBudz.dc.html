@@ -1,0 +1,1254 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap">
+<link rel="stylesheet" href="https://unpkg.com/lucide-static@0.469.0/font/lucide.css">
+<script src="./image-slot.js"></script>
+<style>
+[data-theme="dark"]{--canvas:oklch(0.13 0.005 60);--bg-0:oklch(0.165 0.006 60);--bg-1:oklch(0.195 0.006 60);--bg-2:oklch(0.22 0.006 60);--bg-3:oklch(0.255 0.007 60);--bg-hover:oklch(0.27 0.007 60);--bg-hover-soft:oklch(0.235 0.006 60);--bg-active:oklch(0.305 0.008 60);--border:oklch(0.29 0.007 60);--border-strong:oklch(0.37 0.008 60);--text:oklch(0.94 0.008 80);--text-2:oklch(0.77 0.01 70);--text-3:oklch(0.62 0.01 70);--accent:oklch(0.80 0.14 75);--accent-hover:oklch(0.85 0.13 78);--accent-fg:oklch(0.21 0.03 70);--accent-soft:oklch(0.80 0.14 75 / 0.14);--accent-text:oklch(0.84 0.13 78);--ok:oklch(0.76 0.13 150);--ok-soft:oklch(0.76 0.13 150 / 0.12);--danger:oklch(0.66 0.17 28);--danger-soft:oklch(0.66 0.17 28 / 0.15);--danger-text:oklch(0.78 0.12 28);--scrim:oklch(0.08 0.005 60 / 0.62);--shadow:0 12px 32px oklch(0 0 0 / 0.45);}
+[data-theme="light"]{--canvas:oklch(0.86 0.006 70);--bg-0:oklch(0.915 0.006 70);--bg-1:oklch(0.948 0.005 70);--bg-2:oklch(0.988 0.003 80);--bg-3:oklch(0.958 0.005 70);--bg-hover:oklch(0.925 0.006 70);--bg-hover-soft:oklch(0.968 0.004 70);--bg-active:oklch(0.895 0.008 70);--border:oklch(0.885 0.006 70);--border-strong:oklch(0.80 0.008 70);--text:oklch(0.22 0.01 60);--text-2:oklch(0.42 0.01 60);--text-3:oklch(0.52 0.01 60);--accent:oklch(0.76 0.15 72);--accent-hover:oklch(0.72 0.15 70);--accent-fg:oklch(0.21 0.03 70);--accent-soft:oklch(0.76 0.15 72 / 0.2);--accent-text:oklch(0.50 0.12 62);--ok:oklch(0.60 0.14 150);--ok-soft:oklch(0.60 0.14 150 / 0.12);--danger:oklch(0.58 0.19 28);--danger-soft:oklch(0.58 0.19 28 / 0.1);--danger-text:oklch(0.50 0.18 28);--scrim:oklch(0.25 0.01 60 / 0.35);--shadow:0 12px 32px oklch(0.3 0.02 60 / 0.18);}
+[data-theme="dark"][data-accent="pink"]{--accent:oklch(0.78 0.14 350);--accent-hover:oklch(0.83 0.14 350);--accent-soft:oklch(0.78 0.14 350 / 0.15);--accent-text:oklch(0.84 0.126 350);}
+[data-theme="light"][data-accent="pink"]{--accent:oklch(0.74 0.15000000000000002 350);--accent-hover:oklch(0.70 0.15000000000000002 350);--accent-soft:oklch(0.74 0.15000000000000002 350 / 0.2);--accent-text:oklch(0.50 0.14 350);}
+[data-theme="dark"][data-accent="sky"]{--accent:oklch(0.78 0.12 230);--accent-hover:oklch(0.83 0.12 230);--accent-soft:oklch(0.78 0.12 230 / 0.15);--accent-text:oklch(0.84 0.108 230);}
+[data-theme="light"][data-accent="sky"]{--accent:oklch(0.74 0.13 230);--accent-hover:oklch(0.70 0.13 230);--accent-soft:oklch(0.74 0.13 230 / 0.2);--accent-text:oklch(0.50 0.12 230);}
+[data-theme="dark"][data-accent="lilac"]{--accent:oklch(0.78 0.13 305);--accent-hover:oklch(0.83 0.13 305);--accent-soft:oklch(0.78 0.13 305 / 0.15);--accent-text:oklch(0.84 0.117 305);}
+[data-theme="light"][data-accent="lilac"]{--accent:oklch(0.74 0.14 305);--accent-hover:oklch(0.70 0.14 305);--accent-soft:oklch(0.74 0.14 305 / 0.2);--accent-text:oklch(0.50 0.13 305);}
+[data-theme="dark"][data-accent="lime"]{--accent:oklch(0.78 0.16 125);--accent-hover:oklch(0.83 0.16 125);--accent-soft:oklch(0.78 0.16 125 / 0.15);--accent-text:oklch(0.84 0.144 125);}
+[data-theme="light"][data-accent="lime"]{--accent:oklch(0.74 0.17 125);--accent-hover:oklch(0.70 0.17 125);--accent-soft:oklch(0.74 0.17 125 / 0.2);--accent-text:oklch(0.50 0.16 125);}
+[data-theme="dark"][data-accent="amber"]{--accent:oklch(0.78 0.14 75);--accent-hover:oklch(0.83 0.14 75);--accent-soft:oklch(0.78 0.14 75 / 0.15);--accent-text:oklch(0.84 0.126 75);}
+[data-theme="light"][data-accent="amber"]{--accent:oklch(0.74 0.15000000000000002 75);--accent-hover:oklch(0.70 0.15000000000000002 75);--accent-soft:oklch(0.74 0.15000000000000002 75 / 0.2);--accent-text:oklch(0.50 0.14 75);}
+[data-theme]{--sans:'Instrument Sans',system-ui,sans-serif;--mono:'JetBrains Mono',ui-monospace,monospace;}
+html,body{margin:0;height:100%;}
+body{-webkit-font-smoothing:antialiased;}
+button,input,textarea{font:inherit;color:inherit;}
+input::placeholder,textarea::placeholder{color:var(--text-3);}
+a{color:var(--accent-text);text-decoration:none;}
+a:hover{text-decoration:underline;}
+::-webkit-scrollbar{width:10px;height:10px;}
+::-webkit-scrollbar-thumb{background:var(--bg-active);border-radius:8px;border:3px solid transparent;background-clip:padding-box;}
+::-webkit-scrollbar-track{background:transparent;}
+@keyframes gbspin{to{transform:rotate(360deg)}}
+</style>
+</helmet>
+<div data-theme="{{ theme }}" data-accent="{{ accent }}" style="height:100vh; display:flex; flex-direction:column; background:var(--canvas); color:var(--text); font-family:var(--sans); font-size:13px; overflow:hidden;">
+
+  <!-- Prototype navigator -->
+  <div style="flex:none; display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; padding:10px 16px; border-bottom:1px solid var(--border); background:var(--bg-0);">
+    <div style="display:flex; align-items:center; gap:8px; font-weight:600; font-size:13px;">GameBudz <span style="font-family:var(--mono); font-size:11px; color:var(--text-3); font-weight:400;">prototype</span></div>
+    <div style="display:flex; flex-wrap:wrap; gap:2px; padding:2px; background:var(--bg-1); border:1px solid var(--border); border-radius:7px;">
+      <sc-for list="{{ navItems }}" as="n" hint-placeholder-count="8">
+        <button onClick="{{ n.onClick }}" style="height:24px; padding:0 10px; border:none; border-radius:5px; background:{{ n.bg }}; color:{{ n.fg }}; font-size:12px; font-weight:500; cursor:pointer; white-space:nowrap;">{{ n.label }}</button>
+      </sc-for>
+    </div>
+    <div style="flex:1;"></div>
+    <div style="display:flex; flex-wrap:wrap; align-items:center; gap:12px;">
+      <div style="display:flex; align-items:center; gap:6px;"><span style="font-size:11px; color:var(--text-3);">Theme</span>
+        <div style="display:flex; gap:2px; padding:2px; background:var(--bg-1); border:1px solid var(--border); border-radius:7px;"><sc-for list="{{ themeSeg }}" as="o" hint-placeholder-count="2"><button onClick="{{ o.onClick }}" style="height:22px; padding:0 8px; border:none; border-radius:5px; background:{{ o.bg }}; color:{{ o.fg }}; font-size:12px; cursor:pointer;">{{ o.label }}</button></sc-for></div></div>
+      <div style="display:flex; align-items:center; gap:6px;"><span style="font-size:11px; color:var(--text-3);">Network</span>
+        <div style="display:flex; gap:2px; padding:2px; background:var(--bg-1); border:1px solid var(--border); border-radius:7px;"><sc-for list="{{ connSeg }}" as="o" hint-placeholder-count="4"><button onClick="{{ o.onClick }}" style="height:22px; padding:0 8px; border:none; border-radius:5px; background:{{ o.bg }}; color:{{ o.fg }}; font-size:12px; cursor:pointer;">{{ o.label }}</button></sc-for></div></div>
+      <div style="display:flex; align-items:center; gap:6px;"><span style="font-size:11px; color:var(--text-3);">Nav</span>
+        <div style="display:flex; gap:2px; padding:2px; background:var(--bg-1); border:1px solid var(--border); border-radius:7px;"><sc-for list="{{ layoutSeg }}" as="o" hint-placeholder-count="3"><button onClick="{{ o.onClick }}" style="height:22px; padding:0 8px; border:none; border-radius:5px; background:{{ o.bg }}; color:{{ o.fg }}; font-size:12px; cursor:pointer;">{{ o.label }}</button></sc-for></div></div>
+      <div style="display:flex; align-items:center; gap:6px;"><span style="font-size:11px; color:var(--text-3);">Window</span>
+        <div style="display:flex; gap:2px; padding:2px; background:var(--bg-1); border:1px solid var(--border); border-radius:7px;"><sc-for list="{{ sizeSeg }}" as="o" hint-placeholder-count="2"><button onClick="{{ o.onClick }}" style="height:22px; padding:0 8px; border:none; border-radius:5px; background:{{ o.bg }}; color:{{ o.fg }}; font-size:12px; font-family:var(--mono); cursor:pointer;">{{ o.label }}</button></sc-for></div></div>
+    </div>
+  </div>
+
+  <!-- Stage -->
+  <sc-if value="{{ isStage }}" hint-placeholder-val="{{ true }}">
+  <div ref="{{ stageRef }}" style="flex:1; min-height:0; display:flex; align-items:center; justify-content:center; padding:24px; box-sizing:border-box; overflow:hidden;">
+   <div style="width:{{ boxW }}; height:{{ boxH }}; position:relative; flex:none;">
+    <div ref="{{ winRef }}" style="position:absolute; left:0; top:0; width:{{ winW }}; height:{{ winH }}; transform:scale({{ scale }}); transform-origin:0 0; border-radius:10px; border:1px solid var(--border-strong); background:var(--bg-2); overflow:hidden; display:flex; flex-direction:column; box-shadow:var(--shadow);">
+
+      <!-- Titlebar -->
+      <div style="flex:none; height:32px; display:flex; align-items:center; gap:8px; padding:0 12px; background:var(--bg-0); border-bottom:1px solid var(--border);">
+        <div style="display:flex; gap:7px;"><div style="width:11px; height:11px; border-radius:50%; background:var(--border-strong);"></div><div style="width:11px; height:11px; border-radius:50%; background:var(--border-strong);"></div><div style="width:11px; height:11px; border-radius:50%; background:var(--border-strong);"></div></div>
+        <sc-if value="{{ showTitleMark }}" hint-placeholder-val="{{ false }}"><img src="assets/gamebudz-icon-pair.svg" alt="GameBudz" style="width:18px; height:18px; margin-left:8px; display:block;"></sc-if>
+        <div style="flex:1; text-align:center; font-size:12px; color:var(--text-3);">{{ title }}</div>
+        <sc-if value="{{ showBadge }}" hint-placeholder-val="{{ true }}">
+          <div style="display:flex; align-items:center; gap:6px; height:20px; padding:0 8px; border-radius:10px; background:{{ badge.bg }}; color:{{ badge.fg }}; font-size:11px; font-weight:500;"><i class="{{ badge.icon }}" style="font-size:12px; animation:{{ badge.anim }};"></i>{{ badge.label }}</div>
+        </sc-if>
+      </div>
+
+      <!-- Onboarding -->
+      <sc-if value="{{ isOnboarding }}" hint-placeholder-val="{{ false }}">
+      <div style="flex:1; min-height:0; display:flex; align-items:center; justify-content:center; background:var(--bg-2); overflow:auto;">
+        <div style="width:440px; max-width:calc(100% - 48px); display:flex; flex-direction:column; gap:20px;">
+          <div style="display:flex; align-items:center; justify-content:space-between;">
+            <img src="assets/gamebudz-icon-pair.svg" alt="GameBudz" style="width:72px; height:72px; display:block;">
+            <span style="font-family:var(--mono); font-size:11px; color:var(--text-3);">{{ onbStepLabel }}</span>
+          </div>
+
+          <sc-if value="{{ onbS1 }}" hint-placeholder-val="{{ true }}">
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <div style="font-size:24px; font-weight:600; letter-spacing:-0.01em;">Welcome to GameBudz</div>
+              <div style="font-size:14px; color:var(--text-2); line-height:1.5; text-wrap:pretty;">Pick a name your friends will see. There is no account and no email. Your identity is a key stored on this device.</div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              <label style="font-size:12px; font-weight:500; color:var(--text-2);">Display name</label>
+              <div style="display:flex; align-items:center; gap:12px;">
+                <dc-import name="Avatar" label="{{ onbAvatarLabel }}" hue="{{ onbHue }}" size="40" pattern="{{ patternAv }}" hint-size="40px,40px"></dc-import>
+                <input value="{{ onbName }}" onChange="{{ setOnbName }}" onKeyDown="{{ onbNameKey }}" placeholder="e.g. Tusker" maxlength="24" autofocus style="flex:1; min-width:0; height:36px; box-sizing:border-box; padding:0 12px; border-radius:6px; border:1px solid var(--border-strong); background:var(--bg-3); font-size:14px; outline:none;" style-focus="border-color:var(--accent);">
+                <button onClick="{{ shuffleHue }}" title="New avatar colour" style="width:36px; height:36px; border-radius:6px; border:1px solid var(--border); background:var(--bg-3); color:var(--text-2); cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--bg-hover);"><i class="icon-shuffle" style="font-size:15px;"></i></button>
+              </div>
+              <div style="font-size:12px; color:var(--text-3);">Your avatar is generated from your name. You can change both later.</div>
+            </div>
+            <button onClick="{{ onbContinue }}" style="height:36px; border-radius:6px; border:none; background:{{ contBg }}; color:{{ contFg }}; font-weight:600; font-size:13px; cursor:{{ contCursor }};">Continue</button>
+          </sc-if>
+
+          <sc-if value="{{ onbS2 }}" hint-placeholder-val="{{ false }}">
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <div style="font-size:24px; font-weight:600; letter-spacing:-0.01em;">Hi, {{ onbName }}</div>
+              <div style="font-size:14px; color:var(--text-2); line-height:1.5;">Start a new space for your group, or join one a friend already made.</div>
+            </div>
+            <div style="display:grid; grid-template-columns:1fr 1fr; gap:12px;">
+              <button onClick="{{ chooseCreate }}" style="text-align:left; padding:16px; border-radius:10px; border:1px solid var(--border); background:var(--bg-1); cursor:pointer; display:flex; flex-direction:column; gap:10px;" style-hover="border-color:var(--accent); background:var(--bg-3);">
+                <div style="width:32px; height:32px; border-radius:8px; background:var(--accent); color:var(--accent-fg); display:flex; align-items:center; justify-content:center;"><i class="icon-plus" style="font-size:18px;"></i></div>
+                <div style="font-size:14px; font-weight:600;">Create a space</div>
+                <div style="font-size:12px; color:var(--text-2); line-height:1.45;">Set up rooms and invite friends with a ticket.</div>
+              </button>
+              <button onClick="{{ chooseJoin }}" style="text-align:left; padding:16px; border-radius:10px; border:1px solid var(--border); background:var(--bg-1); cursor:pointer; display:flex; flex-direction:column; gap:10px;" style-hover="border-color:var(--accent); background:var(--bg-3);">
+                <div style="width:32px; height:32px; border-radius:8px; background:var(--bg-active); color:var(--text); display:flex; align-items:center; justify-content:center;"><i class="icon-ticket" style="font-size:18px;"></i></div>
+                <div style="font-size:14px; font-weight:600;">Join with invite ticket</div>
+                <div style="font-size:12px; color:var(--text-2); line-height:1.45;">Paste the ticket a friend sent you.</div>
+              </button>
+            </div>
+            <button onClick="{{ onbBack }}" style="align-self:flex-start; height:28px; padding:0 8px; margin-left:-8px; border:none; background:transparent; color:var(--text-3); cursor:pointer; display:flex; align-items:center; gap:6px;" style-hover="color:var(--text);"><i class="icon-arrow-left"></i>Back</button>
+          </sc-if>
+
+          <sc-if value="{{ onbCreate }}" hint-placeholder-val="{{ false }}">
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <div style="font-size:24px; font-weight:600; letter-spacing:-0.01em;">Name your space</div>
+              <div style="font-size:14px; color:var(--text-2); line-height:1.5;">We'll add #general and a voice lounge to start.</div>
+            </div>
+            <input value="{{ onbSpaceName }}" onChange="{{ setOnbSpace }}" onKeyDown="{{ onbSpaceKey }}" placeholder="e.g. Thursday Raid" style="height:36px; box-sizing:border-box; padding:0 12px; border-radius:6px; border:1px solid var(--border-strong); background:var(--bg-3); font-size:14px; outline:none;" style-focus="border-color:var(--accent);">
+            <div style="display:flex; gap:8px; justify-content:space-between;">
+              <button onClick="{{ onbBack }}" style="height:36px; padding:0 14px; border-radius:6px; border:1px solid var(--border); background:transparent; cursor:pointer;" style-hover="background:var(--bg-hover);">Back</button>
+              <button onClick="{{ onbCreateGo }}" style="height:36px; padding:0 16px; border-radius:6px; border:none; background:{{ createBg }}; color:{{ createFg }}; font-weight:600; cursor:pointer;">Create space</button>
+            </div>
+          </sc-if>
+
+          <sc-if value="{{ onbJoin }}" hint-placeholder-val="{{ false }}">
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <div style="font-size:24px; font-weight:600; letter-spacing:-0.01em;">Join with a ticket</div>
+              <div style="font-size:14px; color:var(--text-2); line-height:1.5;">Tickets start with <span style="font-family:var(--mono); font-size:12px; color:var(--text);">gbz1</span> and contain everything needed to find your friends.</div>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:8px;">
+              <div style="display:flex; align-items:center; justify-content:space-between;"><label style="font-size:12px; font-weight:500; color:var(--text-2);">Invite ticket</label><button onClick="{{ pasteTicket }}" style="height:24px; padding:0 8px; border-radius:5px; border:1px solid var(--border); background:var(--bg-3); font-size:12px; cursor:pointer; display:flex; align-items:center; gap:6px;" style-hover="background:var(--bg-hover);"><i class="icon-clipboard"></i>Paste</button></div>
+              <textarea value="{{ onbTicket }}" onChange="{{ setOnbTicket }}" rows="5" spellcheck="false" placeholder="gbz1…" style="resize:none; padding:10px 12px; border-radius:6px; border:1px solid {{ ticketBorder }}; background:var(--bg-0); font-family:var(--mono); font-size:12px; line-height:1.55; word-break:break-all; outline:none;"></textarea>
+              <sc-if value="{{ ticketOk }}" hint-placeholder-val="{{ false }}"><div style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--ok);"><i class="icon-circle-check"></i>Valid ticket · Radiant Wombats · 11 members</div></sc-if>
+              <sc-if value="{{ ticketErr }}" hint-placeholder-val="{{ false }}"><div style="display:flex; align-items:center; gap:6px; font-size:12px; color:var(--danger-text);"><i class="icon-circle-alert"></i>That doesn't look like a GameBudz ticket. Check that you copied all of it.</div></sc-if>
+            </div>
+            <div style="display:flex; gap:8px; justify-content:space-between;">
+              <button onClick="{{ onbBack }}" style="height:36px; padding:0 14px; border-radius:6px; border:1px solid var(--border); background:transparent; cursor:pointer;" style-hover="background:var(--bg-hover);">Back</button>
+              <button onClick="{{ onbJoinGo }}" style="height:36px; padding:0 16px; border-radius:6px; border:none; background:{{ joinBg }}; color:{{ joinFg }}; font-weight:600; cursor:pointer; display:flex; align-items:center; gap:8px;"><sc-if value="{{ joining }}" hint-placeholder-val="{{ false }}"><i class="icon-loader-circle" style="animation:gbspin 1s linear infinite;"></i></sc-if>{{ joinLabel }}</button>
+            </div>
+          </sc-if>
+        </div>
+      </div>
+      </sc-if>
+
+      <!-- App -->
+      <sc-if value="{{ isApp }}" hint-placeholder-val="{{ true }}">
+      <div style="flex:1; min-height:0; display:flex; position:relative;">
+
+        <!-- Space rail -->
+        <sc-if value="{{ showRail }}" hint-placeholder-val="{{ true }}">
+        <div style="width:60px; flex:none; background:var(--bg-0); border-right:1px solid var(--border); display:flex; flex-direction:column; align-items:center; gap:10px; padding:12px 0;">
+          <img src="assets/gamebudz-icon-pair.svg" alt="GameBudz" title="GameBudz" style="width:38px; height:38px; display:block;">
+          <div style="width:24px; height:1px; background:var(--border);"></div>
+          <sc-for list="{{ spaces }}" as="s" hint-placeholder-count="3">
+            <button onClick="{{ s.onClick }}" title="{{ s.name }}" style="position:relative; width:40px; height:40px; border-radius:11px; border:none; background:{{ s.bg }}; color:{{ s.fg }}; font-weight:600; font-size:13px; cursor:pointer; outline:{{ s.outline }}; outline-offset:2px; display:flex; align-items:center; justify-content:center;" style-hover="filter:brightness(1.12);">{{ s.initials }}
+              <sc-if value="{{ s.hasMention }}"><span style="position:absolute; right:-5px; bottom:-5px; min-width:16px; height:16px; padding:0 4px; box-sizing:border-box; border-radius:8px; background:var(--accent); color:var(--accent-fg); font-size:10px; font-weight:700; display:flex; align-items:center; justify-content:center; box-shadow:0 0 0 2px var(--bg-0);">{{ s.mention }}</span></sc-if>
+              <sc-if value="{{ s.hasDot }}"><span style="position:absolute; right:-3px; top:-3px; width:8px; height:8px; border-radius:50%; background:var(--text); box-shadow:0 0 0 2px var(--bg-0);"></span></sc-if>
+            </button>
+          </sc-for>
+          <button onClick="{{ openCreate }}" title="Create or join a space" style="width:40px; height:40px; border-radius:11px; border:1px dashed var(--border-strong); background:transparent; color:var(--text-3); cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="color:var(--accent-text); border-color:var(--accent);"><i class="icon-plus" style="font-size:18px;"></i></button>
+        </div>
+        </sc-if>
+
+        <!-- Room sidebar -->
+        <div style="width:{{ sidebarW }}; flex:none; background:var(--bg-1); border-right:1px solid var(--border); display:flex; flex-direction:column; min-height:0; position:relative;">
+          <sc-if value="{{ showTabs }}" hint-placeholder-val="{{ false }}">
+            <div style="flex:none; display:flex; align-items:center; gap:6px; padding:10px 10px 0; flex-wrap:wrap;">
+              <sc-for list="{{ spaces }}" as="s" hint-placeholder-count="3">
+                <button onClick="{{ s.onClick }}" title="{{ s.name }}" style="position:relative; width:30px; height:30px; border-radius:8px; border:none; background:{{ s.bg }}; color:{{ s.fg }}; font-weight:600; font-size:11px; cursor:pointer; outline:{{ s.outline }}; outline-offset:1px; display:flex; align-items:center; justify-content:center;">{{ s.initials }}
+                  <sc-if value="{{ s.hasMention }}"><span style="position:absolute; right:-4px; top:-4px; min-width:14px; height:14px; padding:0 3px; box-sizing:border-box; border-radius:7px; background:var(--accent); color:var(--accent-fg); font-size:9px; font-weight:700; display:flex; align-items:center; justify-content:center; box-shadow:0 0 0 2px var(--bg-1);">{{ s.mention }}</span></sc-if>
+                  <sc-if value="{{ s.hasDot }}"><span style="position:absolute; right:-2px; top:-2px; width:7px; height:7px; border-radius:50%; background:var(--text); box-shadow:0 0 0 2px var(--bg-1);"></span></sc-if>
+                </button>
+              </sc-for>
+              <button onClick="{{ openCreate }}" title="Create or join a space" style="width:30px; height:30px; border-radius:8px; border:1px dashed var(--border-strong); background:transparent; color:var(--text-3); cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="color:var(--accent-text); border-color:var(--accent);"><i class="icon-plus" style="font-size:15px;"></i></button>
+            </div>
+          </sc-if>
+
+          <div style="flex:none; height:44px; display:flex; align-items:center; gap:8px; padding:0 8px 0 10px; border-bottom:1px solid var(--border);">
+            <sc-if value="{{ showSwitcher }}" hint-placeholder-val="{{ false }}">
+              <button onClick="{{ toggleSwitcher }}" style="flex:1; min-width:0; height:32px; display:flex; align-items:center; gap:8px; padding:0 6px; margin-left:-4px; border:none; border-radius:6px; background:{{ switcherBg }}; cursor:pointer; text-align:left;" style-hover="background:var(--bg-hover);">
+                <div style="width:22px; height:22px; border-radius:6px; background:{{ curSpace.bg }}; color:#fff; font-size:10px; font-weight:700; display:flex; align-items:center; justify-content:center; flex:none;">{{ curSpace.initials }}</div>
+                <span style="flex:1; min-width:0; font-weight:600; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ curSpace.name }}</span>
+                <sc-if value="{{ otherUnread }}"><span style="width:6px; height:6px; border-radius:50%; background:var(--accent);"></span></sc-if>
+                <i class="icon-chevrons-up-down" style="color:var(--text-3); font-size:14px;"></i>
+              </button>
+            </sc-if>
+            <sc-if value="{{ notSwitcher }}" hint-placeholder-val="{{ true }}">
+              <span style="flex:1; min-width:0; font-weight:600; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ curSpace.name }}</span>
+            </sc-if>
+            <button onClick="{{ openInvite }}" title="Invite friends" style="width:28px; height:28px; border-radius:6px; border:none; background:transparent; color:var(--text-2); cursor:pointer; display:flex; align-items:center; justify-content:center; flex:none;" style-hover="background:var(--bg-hover); color:var(--text);"><i class="icon-user-plus" style="font-size:16px;"></i></button>
+          </div>
+
+          <sc-if value="{{ switcherOpen }}" hint-placeholder-val="{{ false }}">
+            <div style="position:absolute; left:8px; right:8px; top:46px; z-index:20; background:var(--bg-2); border:1px solid var(--border-strong); border-radius:8px; box-shadow:var(--shadow); padding:4px; display:flex; flex-direction:column; gap:2px;">
+              <div style="padding:6px 8px 4px; font-size:11px; color:var(--text-3); font-weight:500;">Spaces</div>
+              <sc-for list="{{ spaces }}" as="s" hint-placeholder-count="3">
+                <button onClick="{{ s.onClick }}" style="height:32px; display:flex; align-items:center; gap:8px; padding:0 8px; border:none; border-radius:5px; background:{{ s.rowBg }}; cursor:pointer; text-align:left;" style-hover="background:var(--bg-hover);">
+                  <div style="width:20px; height:20px; border-radius:5px; background:{{ s.tile }}; color:#fff; font-size:9px; font-weight:700; display:flex; align-items:center; justify-content:center;">{{ s.initials }}</div>
+                  <span style="flex:1; font-size:13px;">{{ s.name }}</span>
+                  <sc-if value="{{ s.hasMention }}"><span style="min-width:16px; height:16px; padding:0 4px; box-sizing:border-box; border-radius:8px; background:var(--accent); color:var(--accent-fg); font-size:10px; font-weight:700; display:flex; align-items:center; justify-content:center;">{{ s.mention }}</span></sc-if>
+                  <sc-if value="{{ s.hasDot }}"><span style="width:6px; height:6px; border-radius:50%; background:var(--text-2);"></span></sc-if>
+                  <sc-if value="{{ s.active }}"><i class="icon-check" style="color:var(--accent-text);"></i></sc-if>
+                </button>
+              </sc-for>
+              <div style="height:1px; background:var(--border); margin:2px 0;"></div>
+              <button onClick="{{ openCreate }}" style="height:32px; display:flex; align-items:center; gap:8px; padding:0 8px; border:none; border-radius:5px; background:transparent; cursor:pointer; color:var(--text-2);" style-hover="background:var(--bg-hover); color:var(--text);"><i class="icon-plus" style="width:20px; text-align:center;"></i>Create or join a space</button>
+            </div>
+          </sc-if>
+
+          <div style="flex:1; min-height:0; overflow-y:auto; padding:12px 8px; display:flex; flex-direction:column; gap:1px;">
+            <div style="display:flex; align-items:center; justify-content:space-between; padding:0 6px 6px; font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.04em;">TEXT<i class="icon-plus" style="font-size:13px; cursor:pointer;"></i></div>
+            <sc-for list="{{ textRooms }}" as="r" hint-placeholder-count="5">
+              <button onClick="{{ r.onClick }}" style="height:28px; flex:none; display:flex; align-items:center; gap:8px; padding:0 8px; border:none; border-radius:6px; background:{{ r.bg }}; color:{{ r.fg }}; font-weight:{{ r.fw }}; font-size:13px; cursor:pointer; text-align:left;" style-hover="background:var(--bg-hover); color:var(--text);">
+                <i class="icon-hash" style="font-size:15px; color:var(--text-3);"></i>
+                <span style="flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ r.name }}</span>
+                <sc-if value="{{ r.hasBadge }}"><span style="min-width:16px; height:16px; padding:0 4px; box-sizing:border-box; border-radius:8px; background:var(--accent); color:var(--accent-fg); font-size:10px; font-weight:700; display:flex; align-items:center; justify-content:center;">{{ r.badge }}</span></sc-if>
+                <sc-if value="{{ r.hasDot }}"><span style="width:6px; height:6px; border-radius:50%; background:var(--text);"></span></sc-if>
+              </button>
+            </sc-for>
+            <div style="display:flex; align-items:center; justify-content:space-between; padding:16px 6px 6px; font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.04em;">VOICE<i class="icon-plus" style="font-size:13px; cursor:pointer;"></i></div>
+            <sc-for list="{{ voiceRooms }}" as="v" hint-placeholder-count="3">
+              <div style="display:flex; flex-direction:column; flex:none;">
+                <button onClick="{{ v.onClick }}" style="height:28px; display:flex; align-items:center; gap:8px; padding:0 8px; border:none; border-radius:6px; background:{{ v.bg }}; color:{{ v.fg }}; font-size:13px; font-weight:500; cursor:pointer; text-align:left;" style-hover="background:var(--bg-hover); color:var(--text);">
+                  <i class="icon-volume-2" style="font-size:15px; color:{{ v.iconColor }};"></i>
+                  <span style="flex:1;">{{ v.name }}</span>
+                  <sc-if value="{{ v.hasCount }}"><span style="font-family:var(--mono); font-size:11px; color:var(--text-3);">{{ v.count }}</span></sc-if>
+                </button>
+                <sc-for list="{{ v.people }}" as="p" hint-placeholder-count="2">
+                  <div onContextMenu="{{ p.onCtx }}" style="height:26px; display:flex; align-items:center; gap:8px; padding:0 8px 0 30px; border-radius:6px; cursor:default;" style-hover="background:var(--bg-hover);">
+                    <dc-import name="Avatar" label="{{ p.name }}" hue="{{ p.hue }}" size="18" speaking="{{ p.speaking }}" pattern="{{ patternAv }}" hint-size="18px,18px"></dc-import>
+                    <span style="flex:1; min-width:0; font-size:13px; color:{{ p.nameColor }}; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ p.name }}</span>
+                    <sc-if value="{{ p.muted }}"><i class="icon-mic-off" style="font-size:12px; color:var(--danger-text);"></i></sc-if>
+                    <sc-if value="{{ p.deaf }}"><i class="icon-headphone-off" style="font-size:12px; color:var(--danger-text);"></i></sc-if>
+                  </div>
+                </sc-for>
+              </div>
+            </sc-for>
+          </div>
+
+          <!-- Voice bar -->
+          <sc-if value="{{ inVoice }}" hint-placeholder-val="{{ true }}">
+            <div style="flex:none; border-top:1px solid var(--border); padding:10px 10px 8px; display:flex; flex-direction:column; gap:8px;">
+              <div style="display:flex; align-items:center; gap:8px;">
+                <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:2px;">
+                  <div style="display:flex; align-items:center; gap:6px; font-size:12px; font-weight:600; color:{{ vbar.color }};"><span style="width:7px; height:7px; border-radius:50%; background:{{ vbar.color }};"></span>{{ vbar.label }}</div>
+                  <div style="font-size:12px; color:var(--text-2); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ vbar.room }} <span style="color:var(--text-3);">· {{ vbar.space }}</span></div>
+                  <div style="font-family:var(--mono); font-size:10px; color:var(--text-3);">{{ vbar.net }}</div>
+                </div>
+                <button onClick="{{ goVoice }}" title="Open voice room" style="width:28px; height:28px; border-radius:6px; border:none; background:transparent; color:var(--text-2); cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--bg-hover); color:var(--text);"><i class="icon-layout-grid" style="font-size:15px;"></i></button>
+                <button onClick="{{ disconnect }}" title="Disconnect" style="width:28px; height:28px; border-radius:6px; border:none; background:transparent; color:var(--danger-text); cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--danger-soft);"><i class="icon-phone-off" style="font-size:15px;"></i></button>
+              </div>
+              <div style="height:26px; display:flex; align-items:center; gap:8px; padding:0 8px; border-radius:6px; border:1px solid {{ ptt.border }}; background:{{ ptt.bg }}; color:{{ ptt.fg }}; font-size:12px; font-weight:500;">
+                <i class="{{ ptt.icon }}" style="font-size:13px;"></i><span style="flex:1;">{{ ptt.label }}</span>
+                <sc-if value="{{ ptt.showKey }}"><span style="font-size:11px; color:var(--text-3);">hold</span><span style="min-width:18px; height:18px; padding:0 5px; box-sizing:border-box; border-radius:4px; border:1px solid var(--border-strong); border-bottom-width:2px; background:var(--bg-1); font-family:var(--mono); font-size:10px; color:var(--text); display:flex; align-items:center; justify-content:center;">{{ pttKey }}</span></sc-if>
+              </div>
+            </div>
+          </sc-if>
+
+          <!-- User panel -->
+          <div style="flex:none; height:52px; display:flex; align-items:center; gap:8px; padding:0 8px 0 10px; background:var(--bg-0); border-top:1px solid var(--border);">
+            <dc-import name="Avatar" label="{{ me.name }}" hue="{{ me.hue }}" size="30" status="{{ me.status }}" speaking="{{ me.speaking }}" surface="var(--bg-0)" pattern="{{ patternAv }}" hint-size="30px,30px"></dc-import>
+            <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:1px; padding-left:2px;">
+              <span style="font-size:13px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ me.name }}</span>
+              <span style="font-family:var(--mono); font-size:10px; color:var(--text-3);">{{ me.id }}</span>
+            </div>
+            <button onClick="{{ toggleMute }}" title="Mute microphone" style="width:28px; height:28px; border-radius:6px; border:none; background:{{ micBtn.bg }}; color:{{ micBtn.fg }}; cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--bg-hover);"><i class="{{ micBtn.icon }}" style="font-size:16px;"></i></button>
+            <button onClick="{{ toggleDeaf }}" title="Deafen" style="width:28px; height:28px; border-radius:6px; border:none; background:{{ deafBtn.bg }}; color:{{ deafBtn.fg }}; cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--bg-hover);"><i class="{{ deafBtn.icon }}" style="font-size:16px;"></i></button>
+            <button onClick="{{ openSettings }}" title="Settings" style="width:28px; height:28px; border-radius:6px; border:none; background:transparent; color:var(--text-2); cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--bg-hover); color:var(--text);"><i class="icon-settings" style="font-size:16px;"></i></button>
+          </div>
+        </div>
+
+        <!-- Main column -->
+        <div style="flex:1; min-width:0; display:flex; flex-direction:column; background:var(--bg-2);">
+          <sc-if value="{{ showDown }}" hint-placeholder-val="{{ false }}">
+            <div style="flex:none; display:flex; align-items:center; gap:10px; padding:8px 12px 8px 16px; background:var(--danger-soft); border-bottom:1px solid var(--border); color:var(--text);">
+              <i class="icon-wifi-off" style="font-size:16px; color:var(--danger-text);"></i>
+              <div style="flex:1; min-width:0; font-size:13px;"><span style="font-weight:600;">All relays unreachable.</span> <span style="color:var(--text-2);">You're offline. Messages will be sent when a connection is back.</span></div>
+              <button onClick="{{ openRelays }}" style="height:26px; padding:0 10px; border-radius:6px; border:none; background:transparent; color:var(--text-2); font-size:12px; cursor:pointer;" style-hover="color:var(--text); background:var(--bg-hover);">Relay settings</button>
+              <button onClick="{{ retry }}" style="height:26px; padding:0 10px; border-radius:6px; border:1px solid var(--border-strong); background:var(--bg-2); font-size:12px; font-weight:600; cursor:pointer; display:flex; align-items:center; gap:6px;" style-hover="background:var(--bg-hover);"><i class="icon-refresh-cw" style="font-size:12px;"></i>Retry</button>
+            </div>
+          </sc-if>
+          <sc-if value="{{ showConnecting }}" hint-placeholder-val="{{ false }}">
+            <div style="flex:none; display:flex; align-items:center; gap:10px; padding:6px 16px; background:var(--bg-1); border-bottom:1px solid var(--border); font-size:12px; color:var(--text-2);">
+              <i class="icon-loader-circle" style="font-size:13px; color:var(--accent-text); animation:gbspin 1s linear infinite;"></i>
+              <span>Connecting via relay <span style="font-family:var(--mono); color:var(--text);">relay-eu1.gamebudz.net</span>…</span>
+              <span style="flex:1;"></span><span style="color:var(--text-3);">Messages will queue until connected</span>
+            </div>
+          </sc-if>
+
+          <!-- Chat -->
+          <sc-if value="{{ isMain }}" hint-placeholder-val="{{ true }}">
+            <div style="flex:none; height:44px; display:flex; align-items:center; gap:10px; padding:0 8px 0 16px; border-bottom:1px solid var(--border);">
+              <i class="icon-hash" style="font-size:17px; color:var(--text-3);"></i>
+              <span style="font-weight:600; font-size:14px;">{{ room.name }}</span>
+              <sc-if value="{{ room.hasTopic }}"><span style="width:1px; height:16px; background:var(--border);"></span><span style="flex:1; min-width:0; font-size:12px; color:var(--text-3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ room.topic }}</span></sc-if>
+              <span style="flex:1;"></span>
+              <button onClick="{{ openInvite }}" title="Invite" style="width:30px; height:30px; border-radius:6px; border:none; background:transparent; color:var(--text-2); cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--bg-hover); color:var(--text);"><i class="icon-user-plus" style="font-size:16px;"></i></button>
+              <button onClick="{{ toggleMembers }}" title="Members" style="width:30px; height:30px; border-radius:6px; border:none; background:{{ membersBtnBg }}; color:{{ membersBtnFg }}; cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--bg-hover);"><i class="icon-users" style="font-size:16px;"></i></button>
+            </div>
+            <div style="flex:1; min-height:0; display:flex;">
+              <div style="flex:1; min-width:0; display:flex; flex-direction:column;">
+                <div ref="{{ msgRef }}" style="flex:1; min-height:0; overflow-y:auto; padding:12px 0 8px;">
+                  <sc-if value="{{ isEmptyRoom }}" hint-placeholder-val="{{ false }}">
+                    <div style="padding:24px 16px; display:flex; flex-direction:column; gap:6px;">
+                      <div style="width:40px; height:40px; border-radius:10px; background:var(--bg-3); display:flex; align-items:center; justify-content:center; color:var(--text-3);"><i class="icon-hash" style="font-size:20px;"></i></div>
+                      <div style="font-size:18px; font-weight:600; margin-top:6px;">This is the start of #{{ room.name }}</div>
+                      <div style="font-size:13px; color:var(--text-2);">Nothing here yet. Messages stay on your friends' devices, not on a server.</div>
+                    </div>
+                  </sc-if>
+                  <sc-if value="{{ hasMsgs }}" hint-placeholder-val="{{ true }}">
+                    <div style="display:flex; align-items:center; gap:12px; padding:4px 16px 8px; font-size:11px; color:var(--text-3); font-weight:500;"><div style="flex:1; height:1px; background:var(--border);"></div>Today<div style="flex:1; height:1px; background:var(--border);"></div></div>
+                  </sc-if>
+                  <sc-for list="{{ rows }}" as="m" hint-placeholder-count="6">
+                    <div onMouseEnter="{{ m.onEnter }}" onMouseLeave="{{ m.onLeave }}" style="display:flex; gap:12px; padding:{{ m.pad }}; background:{{ m.rowBg }};">
+                      <div style="width:36px; flex:none; display:flex; justify-content:center;">
+                        <sc-if value="{{ m.isHead }}"><div style="padding-top:2px;"><dc-import name="Avatar" label="{{ m.name }}" hue="{{ m.hue }}" size="32" pattern="{{ patternAv }}" hint-size="32px,32px"></dc-import></div></sc-if>
+                        <sc-if value="{{ m.isCont }}"><span style="font-family:var(--mono); font-size:10px; line-height:20px; color:{{ m.timeColor }};">{{ m.time }}</span></sc-if>
+                      </div>
+                      <div style="flex:1; min-width:0; display:flex; flex-direction:column; gap:2px;">
+                        <sc-if value="{{ m.isHead }}"><div style="display:flex; align-items:baseline; gap:8px;"><span style="font-weight:600; font-size:14px;">{{ m.name }}</span><span style="font-family:var(--mono); font-size:11px; color:var(--text-3);">{{ m.time }}</span></div></sc-if>
+                        <div style="font-size:14px; line-height:20px; color:{{ m.textColor }}; white-space:pre-wrap; overflow-wrap:anywhere; text-wrap:pretty;"><sc-for list="{{ m.parts }}" as="p"><span style="background:{{ p.bg }}; color:{{ p.fg }}; border-radius:4px; padding:{{ p.pad }}; font-weight:{{ p.fw }};">{{ p.text }}</span></sc-for></div>
+                        <sc-if value="{{ m.hasImg }}">
+                          <div style="margin-top:6px; width:360px; max-width:100%; height:200px; border-radius:8px; border:1px solid var(--border); background:repeating-linear-gradient(135deg, var(--bg-3) 0 10px, var(--bg-1) 10px 20px); display:flex; align-items:flex-end; padding:10px; box-sizing:border-box;"><span style="font-family:var(--mono); font-size:11px; color:var(--text-2); background:var(--bg-1); padding:3px 6px; border-radius:4px; border:1px solid var(--border);">{{ m.img }}</span></div>
+                        </sc-if>
+                        <sc-if value="{{ m.pending }}"><div style="display:flex; align-items:center; gap:5px; font-size:11px; color:var(--text-3);"><i class="icon-clock"></i>Queued. Will send when connected.</div></sc-if>
+                      </div>
+                    </div>
+                  </sc-for>
+                </div>
+                <div style="flex:none; height:22px; display:flex; align-items:center; gap:8px; padding:0 18px; font-size:12px; color:var(--text-3);">
+                  <sc-if value="{{ showTyping }}" hint-placeholder-val="{{ true }}">
+                    <div style="display:flex; gap:3px;"><span style="width:4px; height:4px; border-radius:50%; background:var(--text-3);"></span><span style="width:4px; height:4px; border-radius:50%; background:var(--text-3); opacity:0.7;"></span><span style="width:4px; height:4px; border-radius:50%; background:var(--text-3); opacity:0.4;"></span></div>
+                    <span><span style="font-weight:600; color:var(--text-2);">{{ typingName }}</span> is typing…</span>
+                  </sc-if>
+                </div>
+                <div style="flex:none; padding:0 16px 16px;">
+                  <div style="display:flex; align-items:center; gap:4px; min-height:42px; padding:0 6px; border-radius:8px; border:1px solid var(--border); background:var(--bg-3);">
+                    <button title="Attach image" style="width:30px; height:30px; border-radius:6px; border:none; background:transparent; color:var(--text-2); cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--bg-hover); color:var(--text);"><i class="icon-plus" style="font-size:17px;"></i></button>
+                    <input value="{{ composer }}" onChange="{{ onComposer }}" onKeyDown="{{ onComposerKey }}" placeholder="{{ composerPh }}" style="flex:1; min-width:0; height:40px; border:none; background:transparent; outline:none; font-size:14px;">
+                    <span style="font-size:11px; color:var(--text-3); padding:0 4px;">Enter to send</span>
+                    <button onClick="{{ send }}" title="Send" style="width:30px; height:30px; border-radius:6px; border:none; background:{{ sendBg }}; color:{{ sendFg }}; cursor:pointer; display:flex; align-items:center; justify-content:center;"><i class="icon-arrow-up" style="font-size:16px;"></i></button>
+                  </div>
+                </div>
+              </div>
+
+              <!-- Members -->
+              <sc-if value="{{ showMembers }}" hint-placeholder-val="{{ true }}">
+                <div style="width:224px; flex:none; background:var(--bg-1); border-left:1px solid var(--border); overflow-y:auto; padding:12px 8px;">
+                  <sc-for list="{{ memberGroups }}" as="g" hint-placeholder-count="3">
+                    <div style="padding:8px 8px 4px; font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.04em;">{{ g.label }} — {{ g.count }}</div>
+                    <sc-for list="{{ g.members }}" as="u" hint-placeholder-count="4">
+                      <div style="display:flex; align-items:center; gap:10px; padding:5px 8px; border-radius:6px;" style-hover="background:var(--bg-hover);">
+                        <dc-import name="Avatar" label="{{ u.name }}" hue="{{ u.hue }}" size="26" status="{{ u.status }}" dim="{{ u.dim }}" pattern="{{ patternAv }}" hint-size="26px,26px"></dc-import>
+                        <div style="min-width:0; display:flex; flex-direction:column;">
+                          <span style="font-size:13px; font-weight:500; color:{{ u.fg }};">{{ u.name }}</span>
+                          <sc-if value="{{ u.hasActivity }}"><span style="font-size:11px; color:var(--text-3); white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ u.activity }}</span></sc-if>
+                        </div>
+                      </div>
+                    </sc-for>
+                  </sc-for>
+                </div>
+              </sc-if>
+            </div>
+          </sc-if>
+
+          <!-- Voice room -->
+          <sc-if value="{{ isVoice }}" hint-placeholder-val="{{ false }}">
+            <div style="flex:none; height:44px; display:flex; align-items:center; gap:10px; padding:0 12px 0 16px; border-bottom:1px solid var(--border);">
+              <i class="icon-volume-2" style="font-size:17px; color:var(--ok);"></i>
+              <span style="font-weight:600; font-size:14px;">{{ vroom.name }}</span>
+              <span style="font-size:12px; color:var(--text-3);">{{ vroom.count }} connected</span>
+              <span style="flex:1;"></span>
+              <span style="font-family:var(--mono); font-size:11px; color:var(--text-3);">{{ vbar.net }}</span>
+            </div>
+            <div style="flex:1; min-height:0; overflow-y:auto; padding:16px; display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); grid-auto-rows:190px; gap:12px; align-content:start;">
+              <sc-for list="{{ tiles }}" as="t" hint-placeholder-count="4">
+                <div onMouseEnter="{{ t.onEnter }}" onMouseLeave="{{ t.onLeave }}" onContextMenu="{{ t.onCtx }}" style="position:relative; border-radius:10px; border:1px solid {{ t.border }}; background:var(--bg-1); display:flex; align-items:center; justify-content:center; overflow:hidden;">
+                  <dc-import name="Avatar" label="{{ t.name }}" hue="{{ t.hue }}" size="72" speaking="{{ t.speaking }}" muted="{{ t.muted }}" deafened="{{ t.deaf }}" surface="var(--bg-1)" pattern="{{ patternAv }}" hint-size="72px,72px"></dc-import>
+                  <div style="position:absolute; top:10px; right:10px; display:flex; align-items:center; gap:5px; font-family:var(--mono); font-size:10px; color:var(--text-3);"><span style="width:7px; height:7px; border-radius:50%; background:{{ t.qColor }};"></span>{{ t.qText }}</div>
+                  <div style="position:absolute; left:10px; bottom:10px; display:flex; align-items:center; gap:6px; height:22px; padding:0 8px; border-radius:6px; background:var(--bg-2); border:1px solid var(--border); font-size:12px; font-weight:500;">
+                    {{ t.name }}<sc-if value="{{ t.isMe }}"><span style="color:var(--text-3); font-weight:400;">(you)</span></sc-if>
+                    <sc-if value="{{ t.localMuted }}"><i class="icon-volume-x" style="font-size:12px; color:var(--danger-text);"></i></sc-if>
+                  </div>
+                  <sc-if value="{{ t.showVol }}">
+                    <div style="position:absolute; left:10px; right:10px; bottom:10px; height:30px; display:flex; align-items:center; gap:10px; padding:0 10px; border-radius:6px; background:var(--bg-2); border:1px solid var(--border-strong);">
+                      <i class="icon-volume-2" style="font-size:14px; color:var(--text-2);"></i>
+                      <div onMouseDown="{{ t.onVolDown }}" style="flex:1; height:16px; display:flex; align-items:center; cursor:pointer; position:relative;">
+                        <div style="width:100%; height:4px; border-radius:2px; background:var(--bg-active);"><div style="width:{{ t.volFill }}; height:100%; border-radius:2px; background:var(--accent);"></div></div>
+                        <div style="position:absolute; left:50%; top:3px; width:1px; height:10px; background:var(--text-3);"></div>
+                        <div style="position:absolute; left:{{ t.volFill }}; width:12px; height:12px; margin-left:-6px; border-radius:50%; background:var(--text); border:2px solid var(--bg-2); box-sizing:border-box;"></div>
+                      </div>
+                      <span style="font-family:var(--mono); font-size:11px; color:var(--text-2); width:34px; text-align:right;">{{ t.volText }}</span>
+                    </div>
+                  </sc-if>
+                </div>
+              </sc-for>
+            </div>
+            <div style="flex:none; display:flex; justify-content:center; padding:0 16px 16px;">
+              <div style="display:flex; align-items:center; gap:6px; padding:6px; border-radius:10px; background:var(--bg-1); border:1px solid var(--border);">
+                <button onClick="{{ toggleMute }}" title="Mute" style="width:40px; height:36px; border-radius:7px; border:none; background:{{ micBtn.bgStrong }}; color:{{ micBtn.fg }}; cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="filter:brightness(1.15);"><i class="{{ micBtn.icon }}" style="font-size:17px;"></i></button>
+                <button onClick="{{ toggleDeaf }}" title="Deafen" style="width:40px; height:36px; border-radius:7px; border:none; background:{{ deafBtn.bgStrong }}; color:{{ deafBtn.fg }}; cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="filter:brightness(1.15);"><i class="{{ deafBtn.icon }}" style="font-size:17px;"></i></button>
+                <div style="height:36px; display:flex; align-items:center; gap:8px; padding:0 12px; border-radius:7px; border:1px solid {{ ptt.border }}; background:{{ ptt.bg }}; color:{{ ptt.fg }}; font-size:12px; font-weight:500;"><i class="{{ ptt.icon }}"></i>{{ ptt.label }}<sc-if value="{{ ptt.showKey }}"><span style="min-width:18px; height:18px; padding:0 5px; box-sizing:border-box; border-radius:4px; border:1px solid var(--border-strong); border-bottom-width:2px; background:var(--bg-1); font-family:var(--mono); font-size:10px; color:var(--text); display:flex; align-items:center; justify-content:center;">{{ pttKey }}</span></sc-if></div>
+                <div style="width:1px; height:24px; background:var(--border); margin:0 4px;"></div>
+                <button onClick="{{ disconnect }}" style="height:36px; padding:0 14px; border-radius:7px; border:none; background:var(--danger); color:#fff; font-weight:600; cursor:pointer; display:flex; align-items:center; gap:8px;" style-hover="filter:brightness(1.1);"><i class="icon-phone-off" style="font-size:15px;"></i>Leave</button>
+              </div>
+            </div>
+          </sc-if>
+        </div>
+
+        <!-- Settings -->
+        <sc-if value="{{ isSettings }}" hint-placeholder-val="{{ false }}">
+        <div style="position:absolute; inset:0; z-index:30; display:flex; background:var(--bg-2);">
+          <div style="width:200px; flex:none; background:var(--bg-1); border-right:1px solid var(--border); padding:20px 10px; display:flex; flex-direction:column; gap:2px;">
+            <div style="padding:0 8px 8px; font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.04em;">SETTINGS</div>
+            <sc-for list="{{ setTabs }}" as="s" hint-placeholder-count="3">
+              <button onClick="{{ s.onClick }}" style="height:30px; display:flex; align-items:center; gap:10px; padding:0 10px; border:none; border-radius:6px; background:{{ s.bg }}; color:{{ s.fg }}; font-size:13px; font-weight:500; cursor:pointer; text-align:left;" style-hover="background:var(--bg-hover); color:var(--text);"><i class="{{ s.icon }}" style="font-size:15px;"></i>{{ s.label }}</button>
+            </sc-for>
+            <div style="flex:1;"></div>
+            <div style="padding:0 10px; font-family:var(--mono); font-size:10px; color:var(--text-3); line-height:1.6;">GameBudz 0.9.2<br>node {{ me.id }}</div>
+          </div>
+          <div style="flex:1; min-width:0; overflow-y:auto; position:relative;">
+            <button onClick="{{ closeSettings }}" style="position:absolute; top:16px; right:16px; display:flex; flex-direction:column; align-items:center; gap:3px; border:none; background:transparent; color:var(--text-3); cursor:pointer; font-family:var(--mono); font-size:10px;" style-hover="color:var(--text);"><span style="width:30px; height:30px; border-radius:50%; border:1px solid var(--border-strong); display:flex; align-items:center; justify-content:center;"><i class="icon-x" style="font-size:15px;"></i></span>ESC</button>
+            <div style="max-width:620px; padding:28px 64px 40px 40px; display:flex; flex-direction:column; gap:28px;">
+
+              <sc-if value="{{ isAudio }}" hint-placeholder-val="{{ true }}">
+                <div style="font-size:20px; font-weight:600;">Audio</div>
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:16px;">
+                  <div style="display:flex; flex-direction:column; gap:6px; position:relative;">
+                    <label style="font-size:12px; font-weight:500; color:var(--text-2);">Input device</label>
+                    <button onClick="{{ ddIn.toggle }}" style="height:32px; display:flex; align-items:center; gap:8px; padding:0 10px; border-radius:6px; border:1px solid {{ ddIn.border }}; background:var(--bg-3); cursor:pointer; text-align:left;"><i class="icon-mic" style="color:var(--text-3);"></i><span style="flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ ddIn.value }}</span><i class="icon-chevron-down" style="color:var(--text-3);"></i></button>
+                    <sc-if value="{{ ddIn.open }}"><div style="position:absolute; top:58px; left:0; right:0; z-index:5; padding:4px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-2); box-shadow:var(--shadow);"><sc-for list="{{ ddIn.opts }}" as="o"><button onClick="{{ o.onClick }}" style="width:100%; height:30px; display:flex; align-items:center; gap:8px; padding:0 8px; border:none; border-radius:5px; background:transparent; cursor:pointer; text-align:left; font-size:13px;" style-hover="background:var(--bg-hover);"><span style="flex:1;">{{ o.label }}</span><sc-if value="{{ o.sel }}"><i class="icon-check" style="color:var(--accent-text);"></i></sc-if></button></sc-for></div></sc-if>
+                  </div>
+                  <div style="display:flex; flex-direction:column; gap:6px; position:relative;">
+                    <label style="font-size:12px; font-weight:500; color:var(--text-2);">Output device</label>
+                    <button onClick="{{ ddOut.toggle }}" style="height:32px; display:flex; align-items:center; gap:8px; padding:0 10px; border-radius:6px; border:1px solid {{ ddOut.border }}; background:var(--bg-3); cursor:pointer; text-align:left;"><i class="icon-headphones" style="color:var(--text-3);"></i><span style="flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ ddOut.value }}</span><i class="icon-chevron-down" style="color:var(--text-3);"></i></button>
+                    <sc-if value="{{ ddOut.open }}"><div style="position:absolute; top:58px; left:0; right:0; z-index:5; padding:4px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-2); box-shadow:var(--shadow);"><sc-for list="{{ ddOut.opts }}" as="o"><button onClick="{{ o.onClick }}" style="width:100%; height:30px; display:flex; align-items:center; gap:8px; padding:0 8px; border:none; border-radius:5px; background:transparent; cursor:pointer; text-align:left; font-size:13px;" style-hover="background:var(--bg-hover);"><span style="flex:1;">{{ o.label }}</span><sc-if value="{{ o.sel }}"><i class="icon-check" style="color:var(--accent-text);"></i></sc-if></button></sc-for></div></sc-if>
+                  </div>
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:10px;">
+                  <label style="font-size:12px; font-weight:500; color:var(--text-2);">Input mode</label>
+                  <div style="display:flex; gap:2px; padding:2px; background:var(--bg-0); border:1px solid var(--border); border-radius:7px; align-self:flex-start;"><sc-for list="{{ modeSeg }}" as="o" hint-placeholder-count="2"><button onClick="{{ o.onClick }}" style="height:28px; padding:0 12px; border:none; border-radius:5px; background:{{ o.bg }}; color:{{ o.fg }}; font-size:13px; font-weight:500; cursor:pointer; display:flex; align-items:center; gap:6px;"><i class="{{ o.icon }}"></i>{{ o.label }}</button></sc-for></div>
+                </div>
+
+                <div style="display:flex; flex-direction:column; gap:8px;">
+                  <div style="display:flex; align-items:baseline; justify-content:space-between;"><label style="font-size:12px; font-weight:500; color:var(--text-2);">{{ meterLabel }}</label><span style="font-size:12px; color:{{ meterStatusColor }};">{{ meterStatus }}</span></div>
+                  <div onMouseDown="{{ onThreshDown }}" style="position:relative; height:22px; display:flex; align-items:center; cursor:{{ meterCursor }};">
+                    <div style="flex:1; display:flex; gap:2px; height:10px;"><sc-for list="{{ meter }}" as="b" hint-placeholder-count="40"><div style="flex:1; border-radius:2px; background:{{ b.bg }};"></div></sc-for></div>
+                    <sc-if value="{{ isVA }}"><div style="position:absolute; left:{{ threshPct }}; top:0; bottom:0; width:4px; margin-left:-2px; border-radius:2px; background:var(--text); box-shadow:0 0 0 2px var(--bg-2);"></div></sc-if>
+                  </div>
+                  <sc-if value="{{ isVA }}"><div style="font-size:12px; color:var(--text-3);">Drag the marker. Sound quieter than the marker is not sent. Threshold <span style="font-family:var(--mono); color:var(--text-2);">{{ threshDb }}</span></div></sc-if>
+                </div>
+
+                <sc-if value="{{ isPTT }}" hint-placeholder-val="{{ true }}">
+                  <div style="display:flex; align-items:center; gap:16px; padding:12px 14px; border-radius:8px; border:1px solid var(--border); background:var(--bg-1);">
+                    <div style="flex:1; display:flex; flex-direction:column; gap:2px;"><span style="font-size:13px; font-weight:500;">Push-to-talk key</span><span style="font-size:12px; color:var(--text-3);">Works while GameBudz is in the background.</span></div>
+                    <button onClick="{{ recordKey }}" style="min-width:96px; height:32px; padding:0 12px; border-radius:6px; border:1px solid {{ keyBorder }}; border-bottom-width:2px; background:var(--bg-0); font-family:var(--mono); font-size:12px; color:{{ keyFg }}; cursor:pointer;">{{ keyLabel }}</button>
+                  </div>
+                </sc-if>
+
+                <div style="display:flex; flex-direction:column; border-radius:8px; border:1px solid var(--border); background:var(--bg-1);">
+                  <div style="display:flex; align-items:center; gap:16px; padding:12px 14px; border-bottom:1px solid var(--border);">
+                    <div style="flex:1; display:flex; flex-direction:column; gap:2px;"><span style="font-size:13px; font-weight:500;">Echo cancellation</span><span style="font-size:12px; color:var(--text-3);">Stops your speakers from feeding back into your mic.</span></div>
+                    <button onClick="{{ echoT.onClick }}" style="width:34px; height:20px; border-radius:10px; border:none; background:{{ echoT.bg }}; position:relative; cursor:pointer; flex:none;"><span style="position:absolute; top:2px; left:{{ echoT.knob }}; width:16px; height:16px; border-radius:50%; background:{{ echoT.knobBg }};"></span></button>
+                  </div>
+                  <div style="display:flex; align-items:center; gap:16px; padding:12px 14px;">
+                    <div style="flex:1; display:flex; flex-direction:column; gap:2px;"><span style="font-size:13px; font-weight:500;">Noise suppression</span><span style="font-size:12px; color:var(--text-3);">Filters keyboard clicks and fans.</span></div>
+                    <button onClick="{{ noiseT.onClick }}" style="width:34px; height:20px; border-radius:10px; border:none; background:{{ noiseT.bg }}; position:relative; cursor:pointer; flex:none;"><span style="position:absolute; top:2px; left:{{ noiseT.knob }}; width:16px; height:16px; border-radius:50%; background:{{ noiseT.knobBg }};"></span></button>
+                  </div>
+                </div>
+              </sc-if>
+
+              <sc-if value="{{ isRelays }}" hint-placeholder-val="{{ false }}">
+                <div style="display:flex; flex-direction:column; gap:6px;">
+                  <div style="font-size:20px; font-weight:600;">Relays</div>
+                  <div style="font-size:13px; color:var(--text-2); line-height:1.5; text-wrap:pretty;">GameBudz connects to friends directly when it can. Relays help peers find each other and carry traffic when a direct connection isn't possible.</div>
+                </div>
+                <div style="display:flex; flex-direction:column; border-radius:8px; border:1px solid var(--border); background:var(--bg-1);">
+                  <sc-for list="{{ relayRows }}" as="r" hint-placeholder-count="3">
+                    <div style="display:flex; align-items:center; gap:12px; height:44px; padding:0 8px 0 14px; border-bottom:1px solid var(--border);">
+                      <span style="width:8px; height:8px; border-radius:50%; background:{{ r.dot }}; flex:none;"></span>
+                      <span style="flex:1; min-width:0; font-family:var(--mono); font-size:12px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis;">{{ r.url }}</span>
+                      <span style="font-size:12px; color:{{ r.labelColor }}; white-space:nowrap;">{{ r.label }}</span>
+                      <button onClick="{{ r.onRemove }}" title="Remove relay" style="width:28px; height:28px; border-radius:6px; border:none; background:transparent; color:var(--text-3); cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--danger-soft); color:var(--danger-text);"><i class="icon-trash-2" style="font-size:14px;"></i></button>
+                    </div>
+                  </sc-for>
+                  <div style="display:flex; gap:8px; padding:10px;">
+                    <input value="{{ newRelay }}" onChange="{{ onNewRelay }}" onKeyDown="{{ onNewRelayKey }}" placeholder="https://relay.example.com" spellcheck="false" style="flex:1; min-width:0; height:32px; box-sizing:border-box; padding:0 10px; border-radius:6px; border:1px solid var(--border-strong); background:var(--bg-2); font-family:var(--mono); font-size:12px; outline:none;" style-focus="border-color:var(--accent);">
+                    <button onClick="{{ addRelay }}" style="height:32px; padding:0 14px; border-radius:6px; border:none; background:{{ addBg }}; color:{{ addFg }}; font-weight:600; cursor:pointer; display:flex; align-items:center; gap:6px;"><i class="icon-plus"></i>Add relay</button>
+                  </div>
+                </div>
+                <div style="font-size:12px; color:var(--text-3);">Changes apply to all spaces on this device.</div>
+              </sc-if>
+
+              <sc-if value="{{ isAppearance }}" hint-placeholder-val="{{ false }}">
+                <div style="font-size:20px; font-weight:600;">Appearance</div>
+                <div style="display:flex; flex-direction:column; gap:10px;">
+                  <label style="font-size:12px; font-weight:500; color:var(--text-2);">Theme</label>
+                  <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:12px;">
+                    <sc-for list="{{ themeCards }}" as="c" hint-placeholder-count="3">
+                      <button onClick="{{ c.onClick }}" style="padding:8px; border-radius:10px; border:1px solid {{ c.border }}; outline:{{ c.outline }}; background:var(--bg-1); cursor:pointer; display:flex; flex-direction:column; gap:8px; text-align:left;">
+                        <div style="height:70px; border-radius:6px; display:flex; overflow:hidden; border:1px solid var(--border);">
+                          <div style="width:16%; background:{{ c.c0 }};"></div><div style="width:30%; background:{{ c.c1 }}; padding:8px 6px; display:flex; flex-direction:column; gap:4px; box-sizing:border-box;"><div style="height:5px; width:80%; border-radius:2px; background:{{ c.c3 }};"></div><div style="height:5px; width:60%; border-radius:2px; background:{{ c.c3 }};"></div></div>
+                          <div style="flex:1; background:{{ c.c2 }}; padding:8px; display:flex; flex-direction:column; justify-content:flex-end; gap:4px; box-sizing:border-box;"><div style="height:5px; width:70%; border-radius:2px; background:{{ c.c3 }};"></div><div style="height:8px; width:24px; border-radius:2px; background:var(--accent);"></div></div>
+                        </div>
+                        <span style="font-size:13px; font-weight:500; padding:0 2px;">{{ c.label }}</span>
+                      </button>
+                    </sc-for>
+                  </div>
+                </div>
+                <div style="display:flex; align-items:center; gap:16px;">
+                  <div style="flex:1; display:flex; flex-direction:column; gap:2px;"><span style="font-size:13px; font-weight:500;">Message density</span><span style="font-size:12px; color:var(--text-3);">Spacing between message groups.</span></div>
+                  <div style="display:flex; gap:2px; padding:2px; background:var(--bg-0); border:1px solid var(--border); border-radius:7px;"><sc-for list="{{ densitySeg }}" as="o" hint-placeholder-count="2"><button onClick="{{ o.onClick }}" style="height:26px; padding:0 10px; border:none; border-radius:5px; background:{{ o.bg }}; color:{{ o.fg }}; font-size:12px; cursor:pointer;">{{ o.label }}</button></sc-for></div>
+                </div>
+                <div style="display:flex; align-items:center; gap:16px;">
+                  <div style="flex:1; display:flex; flex-direction:column; gap:2px;"><span style="font-size:13px; font-weight:500;">Generated avatars</span><span style="font-size:12px; color:var(--text-3);">How people without a picture are drawn. Nothing is uploaded.</span></div>
+                  <div style="display:flex; gap:2px; padding:2px; background:var(--bg-0); border:1px solid var(--border); border-radius:7px;"><sc-for list="{{ avatarSeg }}" as="o" hint-placeholder-count="2"><button onClick="{{ o.onClick }}" style="height:26px; padding:0 10px; border:none; border-radius:5px; background:{{ o.bg }}; color:{{ o.fg }}; font-size:12px; cursor:pointer;">{{ o.label }}</button></sc-for></div>
+                </div>
+                <div style="display:flex; align-items:center; gap:16px;">
+                  <div style="flex:1; display:flex; flex-direction:column; gap:2px;"><span style="font-size:13px; font-weight:500;">Space navigation</span><span style="font-size:12px; color:var(--text-3);">Rail, tabs above rooms, or a single switcher menu.</span></div>
+                  <div style="display:flex; gap:2px; padding:2px; background:var(--bg-0); border:1px solid var(--border); border-radius:7px;"><sc-for list="{{ layoutSeg }}" as="o" hint-placeholder-count="3"><button onClick="{{ o.onClick }}" style="height:26px; padding:0 10px; border:none; border-radius:5px; background:{{ o.bg }}; color:{{ o.fg }}; font-size:12px; cursor:pointer;">{{ o.label }}</button></sc-for></div>
+                </div>
+              </sc-if>
+            </div>
+          </div>
+        </div>
+        </sc-if>
+      </div>
+      </sc-if>
+
+      <!-- Invite modal -->
+      <sc-if value="{{ inviteOpen }}" hint-placeholder-val="{{ false }}">
+        <div onClick="{{ closeInvite }}" style="position:absolute; inset:0; z-index:40; background:var(--scrim); display:flex; align-items:center; justify-content:center;">
+          <div onClick="{{ stop }}" style="width:480px; max-width:calc(100% - 48px); border-radius:12px; border:1px solid var(--border-strong); background:var(--bg-1); box-shadow:var(--shadow); padding:20px; display:flex; flex-direction:column; gap:16px;">
+            <div style="display:flex; align-items:flex-start; gap:12px;">
+              <div style="flex:1; display:flex; flex-direction:column; gap:4px;">
+                <div style="font-size:16px; font-weight:600;">Invite to {{ curSpace.name }}</div>
+                <div style="font-size:13px; color:var(--text-2); line-height:1.5;">Anyone with this ticket can join. Send it to friends privately.</div>
+              </div>
+              <button onClick="{{ closeInvite }}" style="width:28px; height:28px; border-radius:6px; border:none; background:transparent; color:var(--text-3); cursor:pointer; display:flex; align-items:center; justify-content:center;" style-hover="background:var(--bg-hover); color:var(--text);"><i class="icon-x" style="font-size:16px;"></i></button>
+            </div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-2); font-weight:500;"><span>Invite ticket</span><span style="font-family:var(--mono); font-size:11px; color:var(--text-3);">{{ ticketLen }} chars</span></div>
+              <div onClick="{{ copyTicket }}" style="padding:10px 12px; border-radius:8px; border:1px solid {{ ticketBoxBorder }}; background:var(--bg-0); font-family:var(--mono); font-size:12px; line-height:1.6; word-break:break-all; color:var(--text); cursor:copy; max-height:100px; overflow-y:auto;">{{ ticketStr }}</div>
+            </div>
+            <div style="display:flex; gap:8px;">
+              <button onClick="{{ copyTicket }}" style="flex:1; height:36px; border-radius:6px; border:none; background:var(--accent); color:var(--accent-fg); font-weight:600; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px;" style-hover="background:var(--accent-hover);"><i class="{{ copyIcon }}" style="font-size:15px;"></i>{{ copyLabel }}</button>
+              <button onClick="{{ shareTg }}" style="flex:1; height:36px; border-radius:6px; border:1px solid var(--border-strong); background:var(--bg-3); font-weight:600; cursor:pointer; display:flex; align-items:center; justify-content:center; gap:8px;" style-hover="background:var(--bg-hover);"><i class="icon-send" style="font-size:15px;"></i>Share via Telegram</button>
+            </div>
+            <div style="display:flex; align-items:center; justify-content:space-between; padding-top:12px; border-top:1px solid var(--border); font-size:12px; color:var(--text-3);">
+              <span>Expires in 7 days · up to 10 uses</span>
+              <button onClick="{{ regenTicket }}" style="border:none; background:transparent; color:var(--text-2); font-size:12px; cursor:pointer; display:flex; align-items:center; gap:6px; padding:0;" style-hover="color:var(--text);"><i class="icon-refresh-cw" style="font-size:12px;"></i>New ticket</button>
+            </div>
+          </div>
+        </div>
+      </sc-if>
+
+      <!-- Context menu -->
+      <sc-if value="{{ showCtx }}" hint-placeholder-val="{{ false }}">
+        <div onMouseDown="{{ closeCtx }}" onContextMenu="{{ closeCtxPrevent }}" style="position:absolute; inset:0; z-index:50;"></div>
+        <div style="position:absolute; left:{{ ctx.x }}; top:{{ ctx.y }}; z-index:51; width:240px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-2); box-shadow:var(--shadow); padding:4px;">
+          <div style="display:flex; align-items:center; gap:10px; padding:8px;">
+            <dc-import name="Avatar" label="{{ ctx.name }}" hue="{{ ctx.hue }}" size="28" pattern="{{ patternAv }}" hint-size="28px,28px"></dc-import>
+            <div style="display:flex; flex-direction:column;"><span style="font-weight:600;">{{ ctx.name }}</span><span style="font-family:var(--mono); font-size:10px; color:var(--text-3);">{{ ctx.id }}</span></div>
+          </div>
+          <div style="padding:6px 8px 10px; display:flex; flex-direction:column; gap:6px;">
+            <div style="display:flex; justify-content:space-between; font-size:12px; color:var(--text-2);"><span>User volume</span><span style="font-family:var(--mono); font-size:11px;">{{ ctx.volText }}</span></div>
+            <div onMouseDown="{{ ctx.onVolDown }}" style="height:16px; display:flex; align-items:center; position:relative; cursor:pointer;">
+              <div style="width:100%; height:4px; border-radius:2px; background:var(--bg-active);"><div style="width:{{ ctx.volFill }}; height:100%; border-radius:2px; background:var(--accent);"></div></div>
+              <div style="position:absolute; left:50%; top:3px; width:1px; height:10px; background:var(--text-3);"></div>
+              <div style="position:absolute; left:{{ ctx.volFill }}; width:12px; height:12px; margin-left:-6px; border-radius:50%; background:var(--text); border:2px solid var(--bg-2); box-sizing:border-box;"></div>
+            </div>
+          </div>
+          <div style="height:1px; background:var(--border); margin:2px 0;"></div>
+          <button onClick="{{ ctx.toggleLocal }}" style="width:100%; height:30px; display:flex; align-items:center; gap:10px; padding:0 8px; border:none; border-radius:5px; background:transparent; cursor:pointer; font-size:13px; text-align:left;" style-hover="background:var(--bg-hover);"><i class="icon-volume-x" style="color:var(--text-3);"></i><span style="flex:1;">Mute for me</span><sc-if value="{{ ctx.localMuted }}"><i class="icon-check" style="color:var(--accent-text);"></i></sc-if></button>
+          <button onClick="{{ ctx.copyId }}" style="width:100%; height:30px; display:flex; align-items:center; gap:10px; padding:0 8px; border:none; border-radius:5px; background:transparent; cursor:pointer; font-size:13px; text-align:left;" style-hover="background:var(--bg-hover);"><i class="icon-copy" style="color:var(--text-3);"></i>Copy node ID</button>
+        </div>
+      </sc-if>
+
+      <!-- Toasts -->
+      <div style="position:absolute; right:16px; bottom:76px; z-index:60; display:flex; flex-direction:column; gap:8px; align-items:flex-end; pointer-events:none;">
+        <sc-for list="{{ toasts }}" as="t" hint-placeholder-count="0">
+          <div style="display:flex; align-items:center; gap:10px; height:36px; padding:0 14px 0 12px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-2); box-shadow:var(--shadow); font-size:13px;"><i class="{{ t.icon }}" style="font-size:15px; color:{{ t.color }};"></i>{{ t.text }}</div>
+        </sc-for>
+      </div>
+    </div>
+   </div>
+  </div>
+  </sc-if>
+
+  <!-- Components & tokens -->
+  <sc-if value="{{ isComponents }}" hint-placeholder-val="{{ false }}">
+  <div style="flex:1; min-height:0; overflow-y:auto;">
+    <div style="max-width:1160px; margin:0 auto; padding:32px 24px 64px; display:flex; flex-direction:column; gap:40px;">
+      <div style="display:flex; flex-direction:column; gap:6px;">
+        <div style="font-size:24px; font-weight:600;">Components &amp; tokens</div>
+        <div style="font-size:13px; color:var(--text-2); max-width:640px; line-height:1.5;">Flat fills, 1px borders, one shadow level. Everything maps to GPUI primitives: solid backgrounds, rounded rects, borders and a single drop shadow. Switch the theme above to see light values.</div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">LOGO</div>
+        <div style="display:flex; flex-wrap:wrap; gap:16px; align-items:stretch;">
+          <div style="display:flex; align-items:center; justify-content:center; width:200px; height:200px; border-radius:10px; border:1px solid var(--border); background:var(--bg-1);"><img src="assets/gamebudz-icon-pair.svg" alt="GameBudz logo" style="width:144px; height:144px; display:block;"></div>
+          <div style="flex:1; min-width:300px; display:flex; flex-direction:column; gap:12px;">
+            <div style="display:flex; flex-wrap:wrap; gap:12px;">
+              <div style="flex:1; min-width:220px; height:96px; border-radius:10px; background:oklch(0.165 0.006 60); border:1px solid var(--border); display:flex; align-items:center; justify-content:space-evenly;"><img src="assets/gamebudz-icon-pair.svg" style="width:64px; height:64px;"><img src="assets/gamebudz-icon-pair.svg" style="width:38px; height:38px;"><img src="assets/gamebudz-icon-pair.svg" style="width:24px; height:24px;"><img src="assets/gamebudz-icon-pair.svg" style="width:18px; height:18px;"></div>
+              <div style="flex:1; min-width:220px; height:96px; border-radius:10px; background:oklch(0.948 0.005 70); border:1px solid var(--border); display:flex; align-items:center; justify-content:space-evenly;"><img src="assets/gamebudz-icon-pair.svg" style="width:64px; height:64px;"><img src="assets/gamebudz-icon-pair.svg" style="width:38px; height:38px;"><img src="assets/gamebudz-icon-pair.svg" style="width:24px; height:24px;"><img src="assets/gamebudz-icon-pair.svg" style="width:18px; height:18px;"></div>
+            </div>
+            <div style="display:flex; flex-wrap:wrap; gap:16px; align-items:center; padding:14px 16px; border-radius:10px; border:1px solid var(--border); background:var(--bg-1);">
+              <div style="display:flex; align-items:center; gap:10px;"><img src="assets/gamebudz-icon-pair.svg" style="width:32px; height:32px;"><span style="font-size:18px; font-weight:700; letter-spacing:-0.01em;">GameBudz</span></div>
+              <div style="display:flex; align-items:center; gap:8px;"><img src="assets/gamebudz-icon-pair.svg" style="width:24px; height:24px;"><span style="font-family:var(--mono); font-size:14px; font-weight:500;">gamebudz</span></div>
+            </div>
+            <div style="font-family:var(--mono); font-size:11px; color:var(--text-3); line-height:1.7;">assets/gamebudz-icon-pair.svg · 128×128 · tile radius 28 (22%)<br>64 onboarding · 38 rail · 18 titlebar · min 18px<br>tile #b0cf45 · dots #d4e98f · floor #f6f3ea · ink #17140f</div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:flex; flex-direction:column; gap:12px;">
+        <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">COLOR</div>
+        <div style="display:grid; grid-template-columns:repeat(auto-fill, minmax(170px, 1fr)); gap:10px;">
+          <sc-for list="{{ swatches }}" as="s" hint-placeholder-count="20">
+            <div style="border-radius:8px; border:1px solid var(--border); background:var(--bg-1); overflow:hidden;">
+              <div style="height:44px; background:var({{ s.name }}); border-bottom:1px solid var(--border);"></div>
+              <div style="padding:8px 10px; display:flex; flex-direction:column; gap:2px;"><span style="font-family:var(--mono); font-size:11px; color:var(--text);">{{ s.name }}</span><span style="font-family:var(--mono); font-size:10px; color:var(--text-3);">{{ s.value }}</span><span style="font-size:11px; color:var(--text-2);">{{ s.use }}</span></div>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:32px;">
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">TYPE · INSTRUMENT SANS + JETBRAINS MONO</div>
+          <div style="display:flex; flex-direction:column; border:1px solid var(--border); border-radius:8px; background:var(--bg-1);">
+            <div style="display:flex; align-items:baseline; gap:16px; padding:10px 14px; border-bottom:1px solid var(--border);"><span style="width:96px; flex:none; font-family:var(--mono); font-size:10px; color:var(--text-3);">display 24/600</span><span style="font-size:24px; font-weight:600;">Welcome to GameBudz</span></div>
+            <div style="display:flex; align-items:baseline; gap:16px; padding:10px 14px; border-bottom:1px solid var(--border);"><span style="width:96px; flex:none; font-family:var(--mono); font-size:10px; color:var(--text-3);">title 20/600</span><span style="font-size:20px; font-weight:600;">Audio</span></div>
+            <div style="display:flex; align-items:baseline; gap:16px; padding:10px 14px; border-bottom:1px solid var(--border);"><span style="width:96px; flex:none; font-family:var(--mono); font-size:10px; color:var(--text-3);">heading 16/600</span><span style="font-size:16px; font-weight:600;">Invite to Radiant Wombats</span></div>
+            <div style="display:flex; align-items:baseline; gap:16px; padding:10px 14px; border-bottom:1px solid var(--border);"><span style="width:96px; flex:none; font-family:var(--mono); font-size:10px; color:var(--text-3);">message 14/400</span><span style="font-size:14px;">raid invites go out at 21:45</span></div>
+            <div style="display:flex; align-items:baseline; gap:16px; padding:10px 14px; border-bottom:1px solid var(--border);"><span style="width:96px; flex:none; font-family:var(--mono); font-size:10px; color:var(--text-3);">ui 13/500</span><span style="font-size:13px; font-weight:500;">general · lounge · Settings</span></div>
+            <div style="display:flex; align-items:baseline; gap:16px; padding:10px 14px; border-bottom:1px solid var(--border);"><span style="width:96px; flex:none; font-family:var(--mono); font-size:10px; color:var(--text-3);">small 12/400</span><span style="font-size:12px; color:var(--text-2);">Rook is typing…</span></div>
+            <div style="display:flex; align-items:baseline; gap:16px; padding:10px 14px; border-bottom:1px solid var(--border);"><span style="width:96px; flex:none; font-family:var(--mono); font-size:10px; color:var(--text-3);">label 11/600</span><span style="font-size:11px; font-weight:600; letter-spacing:0.04em; color:var(--text-3);">VOICE</span></div>
+            <div style="display:flex; align-items:baseline; gap:16px; padding:10px 14px;"><span style="width:96px; flex:none; font-family:var(--mono); font-size:10px; color:var(--text-3);">mono 12/11/10</span><span style="font-family:var(--mono); font-size:12px;">gbz1q8x4…  7f3a…c21e  24 ms</span></div>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:24px;">
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">SPACING · 4PX GRID</div>
+            <div style="display:flex; flex-direction:column; gap:6px;">
+              <sc-for list="{{ spacing }}" as="s" hint-placeholder-count="8"><div style="display:flex; align-items:center; gap:12px;"><span style="width:56px; font-family:var(--mono); font-size:11px; color:var(--text-3);">{{ s.label }}</span><div style="width:{{ s.w }}; height:10px; border-radius:2px; background:var(--accent);"></div></div></sc-for>
+            </div>
+          </div>
+          <div style="display:flex; flex-direction:column; gap:12px;">
+            <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">RADII</div>
+            <div style="display:flex; flex-wrap:wrap; gap:12px;">
+              <sc-for list="{{ radii }}" as="r" hint-placeholder-count="6"><div style="display:flex; flex-direction:column; align-items:center; gap:6px;"><div style="width:52px; height:52px; border-radius:{{ r.v }}; border:1px solid var(--border-strong); background:var(--bg-3);"></div><span style="font-family:var(--mono); font-size:10px; color:var(--text-3);">{{ r.label }}</span></div></sc-for>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:32px;">
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">BUTTONS</div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <button style="height:32px; padding:0 14px; border-radius:6px; border:none; background:var(--accent); color:var(--accent-fg); font-weight:600; cursor:pointer;" style-hover="background:var(--accent-hover);">Primary</button>
+            <button style="height:32px; padding:0 14px; border-radius:6px; border:1px solid var(--border-strong); background:var(--bg-3); font-weight:600; cursor:pointer;" style-hover="background:var(--bg-hover);">Secondary</button>
+            <button style="height:32px; padding:0 14px; border-radius:6px; border:none; background:transparent; color:var(--text-2); font-weight:500; cursor:pointer;" style-hover="background:var(--bg-hover); color:var(--text);">Ghost</button>
+            <button style="height:32px; padding:0 14px; border-radius:6px; border:none; background:var(--danger); color:#fff; font-weight:600; cursor:pointer; display:flex; align-items:center; gap:6px;"><i class="icon-phone-off"></i>Leave</button>
+            <button style="height:32px; padding:0 14px; border-radius:6px; border:none; background:var(--bg-3); color:var(--text-3); font-weight:600; cursor:not-allowed;">Disabled</button>
+          </div>
+          <div style="display:flex; flex-wrap:wrap; gap:8px; align-items:center;">
+            <button style="height:24px; padding:0 8px; border-radius:5px; border:1px solid var(--border); background:var(--bg-3); font-size:12px; cursor:pointer; display:flex; align-items:center; gap:6px;"><i class="icon-clipboard"></i>Small</button>
+            <button style="width:28px; height:28px; border-radius:6px; border:none; background:transparent; color:var(--text-2); display:flex; align-items:center; justify-content:center; cursor:pointer;" style-hover="background:var(--bg-hover);"><i class="icon-settings" style="font-size:16px;"></i></button>
+            <button style="width:28px; height:28px; border-radius:6px; border:none; background:var(--danger-soft); color:var(--danger-text); display:flex; align-items:center; justify-content:center;"><i class="icon-mic-off" style="font-size:16px;"></i></button>
+            <button style="width:28px; height:28px; border-radius:6px; border:none; background:var(--bg-active); color:var(--text); display:flex; align-items:center; justify-content:center;"><i class="icon-users" style="font-size:16px;"></i></button>
+            <span style="font-size:11px; color:var(--text-3);">icon · danger-active · toggled</span>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">INPUTS</div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px;">
+            <input placeholder="Display name" style="height:32px; box-sizing:border-box; padding:0 10px; border-radius:6px; border:1px solid var(--border-strong); background:var(--bg-3); outline:none;">
+            <input value="Tusker" readonly style="height:32px; box-sizing:border-box; padding:0 10px; border-radius:6px; border:1px solid var(--accent); background:var(--bg-3); outline:none;">
+            <input value="gbz1-broken" readonly style="height:32px; box-sizing:border-box; padding:0 10px; border-radius:6px; border:1px solid var(--danger); background:var(--bg-0); font-family:var(--mono); font-size:12px; outline:none;">
+            <div style="height:32px; display:flex; align-items:center; gap:8px; padding:0 10px; border-radius:6px; border:1px solid var(--border-strong); background:var(--bg-3);"><span style="flex:1;">Shure MV7 (USB)</span><i class="icon-chevron-down" style="color:var(--text-3);"></i></div>
+          </div>
+          <div style="display:flex; align-items:center; gap:16px; flex-wrap:wrap;">
+            <span style="width:34px; height:20px; border-radius:10px; background:var(--accent); position:relative;"><span style="position:absolute; top:2px; left:16px; width:16px; height:16px; border-radius:50%; background:var(--accent-fg);"></span></span>
+            <span style="width:34px; height:20px; border-radius:10px; background:var(--bg-active); position:relative;"><span style="position:absolute; top:2px; left:2px; width:16px; height:16px; border-radius:50%; background:var(--text-2);"></span></span>
+            <div style="display:flex; gap:2px; padding:2px; background:var(--bg-0); border:1px solid var(--border); border-radius:7px;"><span style="height:24px; padding:0 10px; border-radius:5px; background:var(--bg-active); font-size:12px; display:flex; align-items:center;">Compact</span><span style="height:24px; padding:0 10px; border-radius:5px; color:var(--text-3); font-size:12px; display:flex; align-items:center;">Comfortable</span></div>
+            <div style="flex:1; min-width:120px; height:16px; display:flex; align-items:center; position:relative;"><div style="width:100%; height:4px; border-radius:2px; background:var(--bg-active);"><div style="width:60%; height:100%; border-radius:2px; background:var(--accent);"></div></div><div style="position:absolute; left:60%; width:12px; height:12px; margin-left:-6px; border-radius:50%; background:var(--text); border:2px solid var(--canvas); box-sizing:border-box;"></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:32px;">
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">ROOM LIST ITEMS</div>
+          <div style="width:240px; padding:8px; border-radius:8px; border:1px solid var(--border); background:var(--bg-1); display:flex; flex-direction:column; gap:1px;">
+            <div style="height:28px; display:flex; align-items:center; gap:8px; padding:0 8px; border-radius:6px; color:var(--text-3); font-weight:500;"><i class="icon-hash" style="font-size:15px;"></i><span style="flex:1;">clips</span><span style="font-family:var(--mono); font-size:10px;">read</span></div>
+            <div style="height:28px; display:flex; align-items:center; gap:8px; padding:0 8px; border-radius:6px; color:var(--text); font-weight:600;"><i class="icon-hash" style="font-size:15px; color:var(--text-3);"></i><span style="flex:1;">dota-drafts</span><span style="width:6px; height:6px; border-radius:50%; background:var(--text);"></span></div>
+            <div style="height:28px; display:flex; align-items:center; gap:8px; padding:0 8px; border-radius:6px; color:var(--text); font-weight:600;"><i class="icon-hash" style="font-size:15px; color:var(--text-3);"></i><span style="flex:1;">wow-raid-plans</span><span style="min-width:16px; height:16px; padding:0 4px; box-sizing:border-box; border-radius:8px; background:var(--accent); color:var(--accent-fg); font-size:10px; font-weight:700; display:flex; align-items:center; justify-content:center;">1</span></div>
+            <div style="height:28px; display:flex; align-items:center; gap:8px; padding:0 8px; border-radius:6px; background:var(--bg-active); color:var(--text); font-weight:500;"><i class="icon-hash" style="font-size:15px; color:var(--text-3);"></i><span style="flex:1;">general</span><span style="font-family:var(--mono); font-size:10px; color:var(--text-3);">active</span></div>
+            <div style="height:28px; display:flex; align-items:center; gap:8px; padding:0 8px; border-radius:6px; color:var(--text-3); font-weight:500;"><i class="icon-volume-2" style="font-size:15px;"></i><span style="flex:1;">raid comms</span></div>
+            <div style="height:28px; display:flex; align-items:center; gap:8px; padding:0 8px; border-radius:6px; color:var(--text); font-weight:500;"><i class="icon-volume-2" style="font-size:15px; color:var(--ok);"></i><span style="flex:1;">lounge</span><span style="font-family:var(--mono); font-size:11px; color:var(--text-3);">3</span></div>
+            <div style="height:26px; display:flex; align-items:center; gap:8px; padding:0 8px 0 30px;"><dc-import name="Avatar" label="Mags" hue="25" size="18" speaking="{{ true }}" hint-size="18px,18px"></dc-import><span style="flex:1; color:var(--text);">Mags</span></div>
+            <div style="height:26px; display:flex; align-items:center; gap:8px; padding:0 8px 0 30px;"><dc-import name="Avatar" label="Ozzy" hue="205" size="18" hint-size="18px,18px"></dc-import><span style="flex:1; color:var(--text-2);">Ozzy</span><i class="icon-mic-off" style="font-size:12px; color:var(--danger-text);"></i></div>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">AVATARS</div>
+          <div style="display:flex; align-items:flex-end; gap:24px; flex-wrap:wrap; padding:16px; border-radius:8px; border:1px solid var(--border); background:var(--bg-1);">
+            <div style="display:flex; flex-direction:column; align-items:center; gap:8px;"><dc-import name="Avatar" label="Kestrel" hue="115" size="48" hint-size="48px,48px"></dc-import><span style="font-size:11px; color:var(--text-3);">default</span></div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:8px;"><dc-import name="Avatar" label="Mags" hue="25" size="48" speaking="{{ true }}" hint-size="48px,48px"></dc-import><span style="font-size:11px; color:var(--text-3);">speaking</span></div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:8px;"><dc-import name="Avatar" label="Ozzy" hue="205" size="48" muted="{{ true }}" hint-size="48px,48px"></dc-import><span style="font-size:11px; color:var(--text-3);">muted</span></div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:8px;"><dc-import name="Avatar" label="Junebug" hue="340" size="48" deafened="{{ true }}" hint-size="48px,48px"></dc-import><span style="font-size:11px; color:var(--text-3);">deafened</span></div>
+            <div style="display:flex; flex-direction:column; align-items:center; gap:8px;"><dc-import name="Avatar" label="Pilfer" hue="300" size="48" pattern="{{ true }}" hint-size="48px,48px"></dc-import><span style="font-size:11px; color:var(--text-3);">pattern</span></div>
+            <div style="display:flex; align-items:center; gap:14px;">
+              <div style="display:flex; flex-direction:column; align-items:center; gap:8px;"><dc-import name="Avatar" label="Rook" hue="150" size="28" status="online" hint-size="28px,28px"></dc-import><span style="font-size:11px; color:var(--text-3);">online</span></div>
+              <div style="display:flex; flex-direction:column; align-items:center; gap:8px;"><dc-import name="Avatar" label="Vex" hue="270" size="28" status="idle" hint-size="28px,28px"></dc-import><span style="font-size:11px; color:var(--text-3);">idle</span></div>
+              <div style="display:flex; flex-direction:column; align-items:center; gap:8px;"><dc-import name="Avatar" label="Nori" hue="180" size="28" status="offline" dim="{{ true }}" hint-size="28px,28px"></dc-import><span style="font-size:11px; color:var(--text-3);">offline</span></div>
+            </div>
+          </div>
+          <div style="font-size:12px; color:var(--text-3); line-height:1.5;">Rounded square, radius 28% of size. Colour hue is derived from a hash of the node ID. Speaking = 2px accent outline with 2px offset.</div>
+        </div>
+      </div>
+
+      <div style="display:grid; grid-template-columns:repeat(auto-fit, minmax(320px, 1fr)); gap:32px;">
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">MESSAGE ROWS</div>
+          <div style="border-radius:8px; border:1px solid var(--border); background:var(--bg-2); padding:8px 0;">
+            <div style="display:flex; gap:12px; padding:6px 16px 2px;"><div style="width:36px; display:flex; justify-content:center;"><dc-import name="Avatar" label="Kestrel" hue="115" size="32" hint-size="32px,32px"></dc-import></div><div style="flex:1; display:flex; flex-direction:column; gap:2px;"><div style="display:flex; gap:8px; align-items:baseline;"><span style="font-weight:600; font-size:14px;">Kestrel</span><span style="font-family:var(--mono); font-size:11px; color:var(--text-3);">21:08</span></div><span style="font-size:14px; line-height:20px;">group head: avatar, name, timestamp</span></div></div>
+            <div style="display:flex; gap:12px; padding:1px 16px; background:var(--bg-hover-soft);"><div style="width:36px; text-align:center; font-family:var(--mono); font-size:10px; line-height:20px; color:var(--text-3);">21:08</div><span style="flex:1; font-size:14px; line-height:20px;">continuation, hovered (time appears in gutter)</span></div>
+            <div style="display:flex; gap:12px; padding:1px 16px; background:var(--accent-soft);"><div style="width:36px;"></div><span style="flex:1; font-size:14px; line-height:20px;"><span style="background:var(--accent-soft); color:var(--accent-text); font-weight:600; border-radius:4px; padding:0 3px;">@Tusker</span> mention row</span></div>
+            <div style="display:flex; gap:12px; padding:1px 16px 6px;"><div style="width:36px;"></div><div style="flex:1; display:flex; flex-direction:column; gap:2px;"><span style="font-size:14px; line-height:20px; color:var(--text-3);">pending while offline</span><span style="display:flex; align-items:center; gap:5px; font-size:11px; color:var(--text-3);"><i class="icon-clock"></i>Queued. Will send when connected.</span></div></div>
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; gap:12px;">
+          <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em;">TOASTS</div>
+          <div style="display:flex; flex-direction:column; gap:8px; align-items:flex-start;">
+            <div style="display:flex; align-items:center; gap:10px; height:36px; padding:0 14px 0 12px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-2); box-shadow:var(--shadow);"><i class="icon-circle-check" style="font-size:15px; color:var(--ok);"></i>Invite ticket copied</div>
+            <div style="display:flex; align-items:center; gap:10px; height:36px; padding:0 14px 0 12px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-2); box-shadow:var(--shadow);"><i class="icon-info" style="font-size:15px; color:var(--accent-text);"></i>Switched to direct P2P</div>
+            <div style="display:flex; align-items:center; gap:10px; height:36px; padding:0 14px 0 12px; border-radius:8px; border:1px solid var(--border-strong); background:var(--bg-2); box-shadow:var(--shadow);"><i class="icon-circle-alert" style="font-size:15px; color:var(--danger-text);"></i>relay.tusker.home is unreachable</div>
+          </div>
+          <div style="font-size:11px; font-weight:600; color:var(--text-3); letter-spacing:0.06em; padding-top:12px;">BANNERS &amp; BADGES</div>
+          <div style="display:flex; flex-direction:column; gap:8px;">
+            <div style="display:flex; align-items:center; gap:10px; padding:6px 12px; border-radius:6px; border:1px solid var(--border); background:var(--bg-1); font-size:12px; color:var(--text-2);"><i class="icon-loader-circle" style="color:var(--accent-text);"></i>Connecting via relay <span style="font-family:var(--mono); color:var(--text);">relay-eu1.gamebudz.net</span>…</div>
+            <div style="display:flex; align-items:center; gap:10px; padding:8px 12px; border-radius:6px; border:1px solid var(--border); background:var(--danger-soft); font-size:13px;"><i class="icon-wifi-off" style="color:var(--danger-text);"></i><span style="flex:1;"><b style="font-weight:600;">All relays unreachable.</b> <span style="color:var(--text-2);">You're offline.</span></span><span style="height:24px; padding:0 10px; border-radius:6px; border:1px solid var(--border-strong); background:var(--bg-2); font-size:12px; font-weight:600; display:flex; align-items:center;">Retry</span></div>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <span style="display:flex; align-items:center; gap:6px; height:20px; padding:0 8px; border-radius:10px; background:var(--ok-soft); color:var(--ok); font-size:11px; font-weight:500;"><i class="icon-arrow-left-right"></i>Direct P2P</span>
+              <span style="display:flex; align-items:center; gap:6px; height:20px; padding:0 8px; border-radius:10px; background:var(--bg-3); color:var(--text-2); font-size:11px; font-weight:500;"><i class="icon-radio-tower"></i>Via relay · eu1</span>
+              <span style="display:flex; align-items:center; gap:6px; height:20px; padding:0 8px; border-radius:10px; background:var(--accent-soft); color:var(--accent-text); font-size:11px; font-weight:500;"><i class="icon-loader-circle"></i>Connecting</span>
+              <span style="display:flex; align-items:center; gap:6px; height:20px; padding:0 8px; border-radius:10px; background:var(--danger-soft); color:var(--danger-text); font-size:11px; font-weight:500;"><i class="icon-wifi-off"></i>Offline</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+  </sc-if>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props="{&quot;accent&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;lime&quot;,&quot;pink&quot;,&quot;sky&quot;,&quot;lilac&quot;,&quot;amber&quot;],&quot;default&quot;:&quot;lime&quot;,&quot;tsType&quot;:&quot;string&quot;},&quot;theme&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;dark&quot;,&quot;light&quot;],&quot;default&quot;:&quot;dark&quot;,&quot;tsType&quot;:&quot;string&quot;},&quot;navLayout&quot;:{&quot;editor&quot;:&quot;enum&quot;,&quot;options&quot;:[&quot;rail&quot;,&quot;tabs&quot;,&quot;switcher&quot;],&quot;default&quot;:&quot;rail&quot;,&quot;tsType&quot;:&quot;string&quot;,&quot;section&quot;:&quot;Alternates&quot;}}">
+const USERS = {
+  me: { name: 'Tusker', hue: 255 },
+  mags: { name: 'Mags', hue: 25, status: 'online', activity: 'Dota 2 · Turbo' },
+  rook: { name: 'Rook', hue: 150, status: 'online', activity: 'Dota 2 · Ranked' },
+  ozzy: { name: 'Ozzy', hue: 205, status: 'online', activity: 'Dota 2 · Ranked' },
+  pilfer: { name: 'Pilfer', hue: 300, status: 'online', activity: 'In voice · dota stack' },
+  june: { name: 'Junebug', hue: 340, status: 'online', activity: 'World of Warcraft' },
+  kestrel: { name: 'Kestrel', hue: 115, status: 'idle', activity: 'World of Warcraft · Mythic+' },
+  vex: { name: 'Vex', hue: 270, status: 'idle', activity: '' },
+  bramble: { name: 'Bramble', hue: 50, status: 'offline' },
+  nori: { name: 'Nori', hue: 180, status: 'offline' },
+  hollis: { name: 'Hollis', hue: 5, status: 'offline' },
+};
+const PST = { ozzy: { muted: true }, june: { deaf: true } };
+const QUAL = { me: ['good', 0], mags: ['good', 18], rook: ['fair', 87], ozzy: ['good', 31], pilfer: ['good', 22], june: ['poor', 214] };
+const SPACES = [
+  { id: 'rw', name: 'Radiant Wombats', hue: 35 },
+  { id: 'tr', name: 'Thursday Raid', hue: 225, mentions: 2 },
+  { id: 'mf', name: 'Mid or Feed', hue: 150, unread: true },
+];
+const ROOMS = {
+  rw: { text: [
+    { id: 'general', topic: 'Everything else. Be nice to the support player.' },
+    { id: 'dota-drafts', topic: 'Draft theory, mostly regret' },
+    { id: 'wow-raid-plans', topic: 'Thursday 21:45 · Heroic, then keys' },
+    { id: 'clips', topic: 'Highlights and lowlights' },
+    { id: 'memes', topic: '' },
+  ], voice: ['lounge', 'dota stack', 'raid comms'] },
+  _: { text: [{ id: 'general', topic: '' }, { id: 'off-topic', topic: '' }], voice: ['voice'] },
+};
+const MSGS = {
+  'rw:general': [
+    { id: 1, u: 'mags', t: '21:02', text: 'anyone up for turbo before raid?' },
+    { id: 2, u: 'mags', t: '21:02', text: 'need a 5th, Ozzy is queueing ranked like a coward' },
+    { id: 3, u: 'ozzy', t: '21:03', text: 'I can hear you' },
+    { id: 4, u: 'rook', t: '21:04', text: 'in after this game. 10 min, we are pushing high ground' },
+    { id: 5, u: 'pilfer', t: '21:06', text: 'draft from last night, for the record. three carries and zero wards', img: 'screenshot · dota 2 draft' },
+    { id: 6, u: 'june', t: '21:06', text: 'that was a choice' },
+    { id: 7, u: 'kestrel', t: '21:08', text: 'raid invites go out at 21:45. bring flasks, I am not farming herbs for all of you again' },
+    { id: 8, u: 'kestrel', t: '21:08', text: 'and repair your gear BEFORE the pull' },
+    { id: 9, u: 'mags', t: '21:09', text: '@Tusker you tanking tonight or are we pugging one?' },
+  ],
+  'rw:dota-drafts': [
+    { id: 1, u: 'pilfer', t: '18:40', text: 'proposal: we ban whatever hero Ozzy picks every game' },
+    { id: 2, u: 'ozzy', t: '18:41', text: 'veto' },
+    { id: 3, u: 'rook', t: '20:12', text: 'if we first-pick a support nobody can complain' },
+    { id: 4, u: 'mags', t: '20:13', text: 'I will complain' },
+  ],
+  'rw:wow-raid-plans': [
+    { id: 1, u: 'kestrel', t: '19:30', text: 'Thursday 21:45 server time. Heroic first, then a couple of keys if people are up for it' },
+    { id: 2, u: 'june', t: '19:32', text: 'I can heal. bringing my own flasks this time' },
+    { id: 3, u: 'kestrel', t: '19:33', text: '@Tusker tank? we need one more' },
+  ],
+};
+const DEV_IN = ['MacBook Pro Microphone', 'Shure MV7 (USB)', 'AirPods Pro', 'System default'];
+const DEV_OUT = ['Beyerdynamic DT 770 (USB DAC)', 'MacBook Pro Speakers', 'AirPods Pro', 'System default'];
+const REPLIES = ['ok bet', 'lol', 'say less', 'brb grabbing water', 'queueing now'];
+const SWATCHES = [
+  ['--bg-0', 'rail, user panel'], ['--bg-1', 'sidebar, panels'], ['--bg-2', 'main surface'], ['--bg-3', 'inputs, raised'],
+  ['--bg-hover', 'hover fill'], ['--bg-active', 'selected fill'], ['--border', '1px dividers'], ['--border-strong', 'inputs, modals'],
+  ['--text', 'primary text'], ['--text-2', 'secondary'], ['--text-3', 'muted, labels'], ['--accent', 'the one accent'],
+  ['--accent-soft', 'mention, transmit'], ['--accent-text', 'accent as text'], ['--ok', 'online, connected'], ['--danger', 'mute, errors, leave'],
+];
+const SWATCH_VALS = {
+  dark: { '--bg-0': 'oklch(0.165 0.006 60)', '--bg-1': 'oklch(0.195 0.006 60)', '--bg-2': 'oklch(0.22 0.006 60)', '--bg-3': 'oklch(0.255 0.007 60)', '--bg-hover': 'oklch(0.27 0.007 60)', '--bg-active': 'oklch(0.305 0.008 60)', '--border': 'oklch(0.29 0.007 60)', '--border-strong': 'oklch(0.37 0.008 60)', '--text': 'oklch(0.94 0.008 80)', '--text-2': 'oklch(0.77 0.01 70)', '--text-3': 'oklch(0.62 0.01 70)', '--accent': 'oklch(0.80 0.14 75)', '--accent-soft': 'accent / 14%', '--accent-text': 'oklch(0.84 0.13 78)', '--ok': 'oklch(0.76 0.13 150)', '--danger': 'oklch(0.66 0.17 28)' },
+  light: { '--bg-0': 'oklch(0.915 0.006 70)', '--bg-1': 'oklch(0.948 0.005 70)', '--bg-2': 'oklch(0.988 0.003 80)', '--bg-3': 'oklch(0.958 0.005 70)', '--bg-hover': 'oklch(0.925 0.006 70)', '--bg-active': 'oklch(0.895 0.008 70)', '--border': 'oklch(0.885 0.006 70)', '--border-strong': 'oklch(0.80 0.008 70)', '--text': 'oklch(0.22 0.01 60)', '--text-2': 'oklch(0.42 0.01 60)', '--text-3': 'oklch(0.52 0.01 60)', '--accent': 'oklch(0.76 0.15 72)', '--accent-soft': 'accent / 20%', '--accent-text': 'oklch(0.50 0.12 62)', '--ok': 'oklch(0.60 0.14 150)', '--danger': 'oklch(0.58 0.19 28)' },
+};
+function hash(s) { let h = 2166136261; for (const c of s) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619) >>> 0; } return h; }
+function nodeId(s) { const a = hash(s).toString(16).padStart(8, '0'), b = hash(s + '#').toString(16).padStart(8, '0'); return a.slice(0, 4) + '…' + b.slice(4, 8); }
+function makeTicket(seed) { const a = 'abcdefghijklmnopqrstuvwxyz234567'; let s = 'gbz1', x = seed >>> 0; for (let i = 0; i < 188; i++) { x = (Math.imul(x, 1103515245) + 12345) >>> 0; s += a[(x >>> 16) & 31]; } return s; }
+const now = () => { const d = new Date(); return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+const SEG = (opts, cur, set) => opts.map(([v, l, ic]) => ({ label: l, icon: ic || '', bg: v === cur ? 'var(--bg-active)' : 'transparent', fg: v === cur ? 'var(--text)' : 'var(--text-3)', onClick: () => set(v) }));
+const TOG = (on, fn) => ({ bg: on ? 'var(--accent)' : 'var(--bg-active)', knob: on ? '16px' : '2px', knobBg: on ? 'var(--accent-fg)' : 'var(--text-2)', onClick: fn });
+const initials = n => n.trim().split(/\s+/).map(w => w[0]).join('').slice(0, 2).toUpperCase();
+
+class Component extends DCLogic {
+  stageRef = React.createRef(); winRef = React.createRef(); msgRef = React.createRef();
+  state = {
+    screen: 'main', prevScreen: 'main', themePref: null, layout: null, conn: 'p2p', winSize: '1280',
+    space: 'rw', roomBySpace: { rw: 'general' },
+    unread: { 'rw:dota-drafts': true, 'rw:wow-raid-plans': true }, mentions: { 'rw:wow-raid-plans': 1 },
+    voice: { 'rw:lounge': ['mags', 'rook', 'ozzy'], 'rw:dota stack': ['pilfer', 'june'], 'rw:raid comms': [] },
+    voiceAt: 'rw:lounge', muted: false, deaf: false, inputMode: 'ptt', pttKey: 'V', pttHeld: false,
+    speaking: { mags: true }, volumes: { rook: 130 }, localMuted: {}, membersOpen: true, inviteOpen: false, toasts: [],
+    composer: '', messages: MSGS, typingIn: 'rw:general', typingWho: 'rook', hoverMsg: null, hoverTile: null, ctx: null,
+    myName: 'Tusker', myHue: 255, onb: { step: 1, name: '', hue: 255, ticket: '', spaceName: '', joining: false },
+    settingsTab: 'audio', inDev: 1, outDev: 0, dd: null, threshold: 0.38, level: 0.2, echo: true, noise: true, recording: false,
+    relays: [{ url: 'https://relay-eu1.gamebudz.net', st: 'ok', ms: 24 }, { url: 'https://relay-us1.gamebudz.net', st: 'ok', ms: 118 }, { url: 'https://relay.tusker.home:4433', st: 'down' }],
+    newRelay: '', density: 'compact', avatarStyle: 'initials', switcherOpen: false, scale: 1, ticketSeed: 42, copied: false, extraSpaces: [],
+  };
+
+  componentDidMount() {
+    this.onKey = e => this.handleKey(e);
+    window.addEventListener('keydown', this.onKey); window.addEventListener('keyup', this.onKey);
+    this.onResize = () => this.fit(); window.addEventListener('resize', this.onResize);
+    this.spk = setInterval(() => this.tickSpeak(), 700);
+    this.lvl = setInterval(() => this.tickLevel(), 110);
+    this.fit(); this.scrollBottom();
+    setTimeout(() => this.fit(), 300);
+  }
+  componentWillUnmount() {
+    window.removeEventListener('keydown', this.onKey); window.removeEventListener('keyup', this.onKey);
+    window.removeEventListener('resize', this.onResize); clearInterval(this.spk); clearInterval(this.lvl);
+  }
+  componentDidUpdate(pp, ps) {
+    this.fit();
+    if (!ps || !ps.roomBySpace) return;
+    const k = this.roomKey(), pk = ps.space + ':' + (ps.roomBySpace[ps.space] || 'general');
+    const n = (this.state.messages[k] || []).length, pn = (ps.messages[pk] || []).length;
+    if (k !== pk || n !== pn || ps.screen !== this.state.screen) this.scrollBottom();
+  }
+  scrollBottom() { requestAnimationFrame(() => { const el = this.msgRef.current; if (el) el.scrollTop = el.scrollHeight; }); }
+  dims() { return this.state.winSize === '960' ? [960, 600] : [1280, 800]; }
+  fit() {
+    const el = this.stageRef.current; if (!el) return;
+    const [W, H] = this.dims();
+    const s = Math.min(1, (el.clientWidth - 48) / W, (el.clientHeight - 48) / H);
+    if (s > 0 && Math.abs(s - this.state.scale) > 0.002) this.setState({ scale: s });
+  }
+  theme() { const p = this.state.themePref ?? this.props.theme ?? 'dark'; if (p === 'system') return window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark'; return p; }
+  layout() { return this.state.layout ?? this.props.navLayout ?? 'rail'; }
+  roomKey() { return this.state.space + ':' + (this.state.roomBySpace[this.state.space] || 'general'); }
+  user(id) { return id === 'me' ? { name: this.state.myName, hue: this.state.myHue, status: 'online' } : USERS[id]; }
+  toast(text, kind = 'ok') {
+    const id = Math.random();
+    this.setState(s => ({ toasts: [...s.toasts, { id, text, kind }] }));
+    setTimeout(() => this.setState(s => ({ toasts: s.toasts.filter(t => t.id !== id) })), 2600);
+  }
+  handleKey(e) {
+    const st = this.state, down = e.type === 'keydown';
+    if (st.recording && down) { e.preventDefault(); const k = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key; this.setState({ pttKey: k, recording: false }); return; }
+    if (down && e.key === 'Escape') {
+      if (st.ctx) return this.setState({ ctx: null });
+      if (st.inviteOpen) return this.setState({ inviteOpen: false });
+      if (st.screen === 'settings') return this.setState({ screen: st.prevScreen, dd: null });
+      if (st.switcherOpen) return this.setState({ switcherOpen: false });
+    }
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea') return;
+    const key = e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key;
+    if (st.inputMode === 'ptt' && key === st.pttKey && st.pttHeld !== down) this.setState({ pttHeld: down });
+  }
+  tickSpeak() {
+    const sp = {}, prev = this.state.speaking;
+    for (const k in this.state.voice) for (const id of this.state.voice[k]) {
+      if (PST[id] && PST[id].muted) continue;
+      sp[id] = prev[id] ? Math.random() < 0.55 : Math.random() < 0.22;
+    }
+    this.setState({ speaking: sp });
+  }
+  tickLevel() {
+    const st = this.state;
+    const need = (st.screen === 'settings' && st.settingsTab === 'audio') || (st.inputMode === 'va' && st.voiceAt);
+    if (!need) return;
+    const target = Math.random() < 0.3 ? 0.45 + Math.random() * 0.5 : Math.random() * 0.28;
+    this.setState({ level: st.level * 0.55 + target * 0.45 });
+  }
+  drag(e, cb) {
+    e.preventDefault(); e.stopPropagation();
+    const rect = e.currentTarget.getBoundingClientRect();
+    const f = ev => cb(Math.max(0, Math.min(1, (ev.clientX - rect.left) / rect.width)));
+    f(e);
+    const up = () => { removeEventListener('mousemove', f); removeEventListener('mouseup', up); };
+    addEventListener('mousemove', f); addEventListener('mouseup', up);
+  }
+  openCtx(e, id) {
+    e.preventDefault();
+    const r = this.winRef.current.getBoundingClientRect(), s = this.state.scale, [W, H] = this.dims();
+    const x = Math.min((e.clientX - r.left) / s, W - 250), y = Math.min((e.clientY - r.top) / s, H - 230);
+    this.setState({ ctx: { id, x, y } });
+  }
+  go(id) {
+    const s = { inviteOpen: false, ctx: null, switcherOpen: false, dd: null };
+    if (id === 'components') s.screen = 'components';
+    else if (id === 'invite') Object.assign(s, { screen: 'main', inviteOpen: true, copied: false });
+    else if (id === 'conn') Object.assign(s, { screen: 'main', conn: 'down' });
+    else if (id === 'light') Object.assign(s, { screen: 'main', themePref: 'light', conn: 'p2p' });
+    else if (id === 'main') Object.assign(s, { screen: 'main', themePref: this.state.themePref === 'light' ? 'dark' : this.state.themePref, conn: this.state.conn === 'down' ? 'p2p' : this.state.conn });
+    else if (id === 'onboarding') Object.assign(s, { screen: 'onboarding', onb: { ...this.state.onb, step: 1, joining: false } });
+    else if (id === 'voice') Object.assign(s, { screen: 'voice', space: 'rw', voiceAt: this.state.voiceAt || 'rw:lounge' });
+    else if (id === 'settings') Object.assign(s, { screen: 'settings', prevScreen: this.state.screen === 'settings' ? this.state.prevScreen : (this.state.screen === 'voice' ? 'voice' : 'main') });
+    this.setState(s);
+  }
+  send() {
+    const text = this.state.composer.trim(); if (!text) return;
+    const k = this.roomKey(), pending = this.state.conn === 'down' || this.state.conn === 'connecting';
+    const m = { id: Date.now(), u: 'me', t: now(), text, pending };
+    this.setState(s => ({ composer: '', messages: { ...s.messages, [k]: [...(s.messages[k] || []), m] }, typingIn: null }));
+    if (pending) return;
+    clearTimeout(this.rt1); clearTimeout(this.rt2);
+    this.rt1 = setTimeout(() => this.setState({ typingIn: k, typingWho: 'mags' }), 900);
+    this.rt2 = setTimeout(() => this.setState(s => ({ typingIn: null, messages: { ...s.messages, [k]: [...(s.messages[k] || []), { id: Date.now(), u: 'mags', t: now(), text: REPLIES[Math.floor(Math.random() * REPLIES.length)] }] } })), 2600);
+  }
+  setConn(c) {
+    const st = this.state;
+    if ((c === 'p2p' || c === 'relay') && (st.conn === 'down' || st.conn === 'connecting')) {
+      const msgs = {}; for (const k in st.messages) msgs[k] = st.messages[k].map(m => m.pending ? { ...m, pending: false } : m);
+      this.setState({ conn: c, messages: msgs });
+    } else this.setState({ conn: c });
+  }
+  retry() {
+    this.setConn('connecting');
+    setTimeout(() => { this.setConn('relay'); this.toast('Reconnected via relay-eu1', 'info'); }, 1600);
+  }
+
+  renderVals() {
+    const st = this.state, theme = this.theme(), layout = this.layout(), [W, H] = this.dims();
+    const scr = st.screen, isApp = ['main', 'voice', 'settings'].includes(scr);
+    const pattern = st.avatarStyle === 'pattern';
+    const allSpaces = SPACES.concat(st.extraSpaces);
+    const cur = allSpaces.find(s => s.id === st.space) || allSpaces[0];
+    const roomsDef = ROOMS[st.space] || ROOMS._;
+    const roomId = st.roomBySpace[st.space] || 'general';
+    const rk = st.space + ':' + roomId;
+    const roomDef = roomsDef.text.find(r => r.id === roomId) || roomsDef.text[0];
+    const meSpeaking = !!st.voiceAt && !st.muted && (st.inputMode === 'ptt' ? st.pttHeld : st.level > st.threshold);
+
+    // navigator
+    let active = scr;
+    if (scr === 'main') active = st.inviteOpen ? 'invite' : st.conn === 'down' ? 'conn' : theme === 'light' ? 'light' : 'main';
+    const navItems = [['main', 'A · Main'], ['voice', 'B · Voice room'], ['onboarding', 'C · Onboarding'], ['invite', 'D · Invite'], ['settings', 'E · Settings'], ['conn', 'F · Connection'], ['light', 'A · Light'], ['components', 'Components & tokens']]
+      .map(([id, label]) => ({ label, bg: id === active ? 'var(--accent)' : 'transparent', fg: id === active ? 'var(--accent-fg)' : 'var(--text-2)', onClick: () => this.go(id) }));
+    const setLayout = v => this.setState({ layout: v, switcherOpen: false });
+    const layoutSeg = SEG([['rail', 'Rail'], ['tabs', 'Tabs'], ['switcher', 'Switcher']], layout, setLayout);
+
+    // badge
+    const badges = {
+      p2p: { label: 'Direct P2P', icon: 'icon-arrow-left-right', bg: 'var(--ok-soft)', fg: 'var(--ok)', anim: 'none' },
+      relay: { label: 'Via relay · eu1', icon: 'icon-radio-tower', bg: 'var(--bg-3)', fg: 'var(--text-2)', anim: 'none' },
+      connecting: { label: 'Connecting', icon: 'icon-loader-circle', bg: 'var(--accent-soft)', fg: 'var(--accent-text)', anim: 'gbspin 1s linear infinite' },
+      down: { label: 'Offline', icon: 'icon-wifi-off', bg: 'var(--danger-soft)', fg: 'var(--danger-text)', anim: 'none' },
+    };
+    const nets = { p2p: 'Direct P2P · 24 ms', relay: 'Via relay-eu1 · 61 ms', connecting: 'Connecting via relay…', down: 'No route · retrying' };
+
+    // spaces
+    const spaces = allSpaces.map(s => {
+      const act = s.id === st.space;
+      return { name: s.name, initials: initials(s.name), active: act, tile: `oklch(0.58 0.1 ${s.hue})`,
+        bg: act ? `oklch(0.58 0.1 ${s.hue})` : 'var(--bg-3)', fg: act ? '#fff' : 'var(--text-2)',
+        rowBg: act ? 'var(--bg-active)' : 'transparent',
+        outline: act ? '2px solid var(--accent)' : '2px solid transparent',
+        hasMention: !act && !!s.mentions, mention: s.mentions || 0, hasDot: !act && !s.mentions && !!s.unread,
+        onClick: () => this.setState({ space: s.id, switcherOpen: false, screen: scr === 'voice' || scr === 'settings' ? 'main' : scr }) };
+    });
+
+    const textRooms = roomsDef.text.map(r => {
+      const k = st.space + ':' + r.id, act = r.id === roomId && scr !== 'voice', un = !!st.unread[k] && !act, men = st.mentions[k] || 0;
+      return { name: r.id, bg: act ? 'var(--bg-active)' : 'transparent', fg: act || un ? 'var(--text)' : 'var(--text-3)', fw: un ? 600 : 500,
+        hasBadge: un && men > 0, badge: men, hasDot: un && !men,
+        onClick: () => this.setState(s => ({ screen: 'main', roomBySpace: { ...s.roomBySpace, [s.space]: r.id }, unread: { ...s.unread, [k]: false }, mentions: { ...s.mentions, [k]: 0 } })) };
+    });
+
+    const peopleIn = k => { const ids = (st.voice[k] || []).slice(); if (st.voiceAt === k) ids.unshift('me'); return ids; };
+    const voiceRooms = roomsDef.voice.map(name => {
+      const k = st.space + ':' + name, mine = st.voiceAt === k, ids = peopleIn(k);
+      return { name, bg: mine && scr === 'voice' ? 'var(--bg-active)' : 'transparent', fg: mine ? 'var(--text)' : 'var(--text-3)',
+        iconColor: mine ? 'var(--ok)' : 'var(--text-3)', count: ids.length, hasCount: ids.length > 0,
+        people: ids.map(id => { const u = this.user(id); const spk = id === 'me' ? meSpeaking : !!st.speaking[id];
+          return { name: u.name, hue: u.hue, speaking: spk, nameColor: spk ? 'var(--text)' : 'var(--text-2)',
+            muted: id === 'me' ? st.muted && !st.deaf : !!(PST[id] && PST[id].muted), deaf: id === 'me' ? st.deaf : !!(PST[id] && PST[id].deaf),
+            onCtx: e => id === 'me' ? e.preventDefault() : this.openCtx(e, id) }; }),
+        onClick: () => { if (!mine) this.toast('Joined ' + name, 'info'); this.setState({ voiceAt: k, screen: 'voice', hoverTile: null }); } };
+    });
+
+    const vName = st.voiceAt ? st.voiceAt.split(':')[1] : '';
+    const vSpace = st.voiceAt ? (allSpaces.find(s => s.id === st.voiceAt.split(':')[0]) || {}).name : '';
+    const vbar = {
+      room: vName, space: vSpace, net: nets[st.conn],
+      label: st.conn === 'down' ? 'Voice interrupted' : st.conn === 'connecting' ? 'Reconnecting voice' : 'Voice connected',
+      color: st.conn === 'down' ? 'var(--danger-text)' : st.conn === 'connecting' ? 'var(--accent-text)' : 'var(--ok)',
+    };
+    let ptt;
+    if (st.muted || st.deaf) ptt = { label: 'Mic muted', icon: 'icon-mic-off', bg: 'var(--danger-soft)', fg: 'var(--danger-text)', border: 'transparent', showKey: false };
+    else if (st.inputMode === 'ptt' && st.pttHeld) ptt = { label: 'Transmitting', icon: 'icon-mic', bg: 'var(--accent-soft)', fg: 'var(--accent-text)', border: 'var(--accent)', showKey: false };
+    else if (st.inputMode === 'ptt') ptt = { label: 'Push to talk', icon: 'icon-keyboard', bg: 'var(--bg-3)', fg: 'var(--text-2)', border: 'var(--border)', showKey: true };
+    else ptt = meSpeaking ? { label: 'Voice activity · sending', icon: 'icon-audio-lines', bg: 'var(--accent-soft)', fg: 'var(--accent-text)', border: 'var(--accent)', showKey: false }
+      : { label: 'Voice activity', icon: 'icon-audio-lines', bg: 'var(--bg-3)', fg: 'var(--text-2)', border: 'var(--border)', showKey: false };
+
+    const micBtn = st.muted || st.deaf ? { icon: 'icon-mic-off', bg: 'var(--danger-soft)', bgStrong: 'var(--danger-soft)', fg: 'var(--danger-text)' } : { icon: 'icon-mic', bg: 'transparent', bgStrong: 'var(--bg-3)', fg: 'var(--text-2)' };
+    const deafBtn = st.deaf ? { icon: 'icon-headphone-off', bg: 'var(--danger-soft)', bgStrong: 'var(--danger-soft)', fg: 'var(--danger-text)' } : { icon: 'icon-headphones', bg: 'transparent', bgStrong: 'var(--bg-3)', fg: 'var(--text-2)' };
+
+    // messages
+    const msgs = st.messages[rk] || [];
+    const compact = st.density === 'compact';
+    const rows = msgs.map((m, i) => {
+      const u = this.user(m.u), prev = msgs[i - 1], cont = !!prev && prev.u === m.u;
+      const mentionsMe = m.text.includes('@' + st.myName) || m.text.includes('@Tusker');
+      const hov = st.hoverMsg === m.id;
+      const parts = m.text.split(/(@\w+)/).filter(Boolean).map(t => t[0] === '@'
+        ? { text: t, bg: 'var(--accent-soft)', fg: 'var(--accent-text)', pad: '0 3px', fw: 600 }
+        : { text: t, bg: 'transparent', fg: 'inherit', pad: '0', fw: 'inherit' });
+      return { name: u.name, hue: u.hue, time: m.t, isHead: !cont, isCont: cont, parts, hasImg: !!m.img, img: m.img || '', pending: !!m.pending,
+        textColor: m.pending ? 'var(--text-3)' : 'var(--text)',
+        rowBg: mentionsMe ? 'var(--accent-soft)' : hov ? 'var(--bg-hover-soft)' : 'transparent',
+        timeColor: hov ? 'var(--text-3)' : 'transparent',
+        pad: cont ? (compact ? '1px 16px' : '3px 16px') : (compact ? (i ? '10px' : '2px') + ' 16px 1px' : (i ? '18px' : '4px') + ' 16px 3px'),
+        onEnter: () => this.setState({ hoverMsg: m.id }), onLeave: () => this.setState(s => s.hoverMsg === m.id ? { hoverMsg: null } : null) };
+    });
+
+    // members
+    const ids = ['me', ...Object.keys(USERS).filter(k => k !== 'me')];
+    const mk = id => { const u = this.user(id); const off = u.status === 'offline';
+      return { name: u.name, hue: u.hue, status: u.status, dim: off, fg: off ? 'var(--text-3)' : 'var(--text)', activity: id === 'me' ? (st.voiceAt ? 'In voice · ' + vName : '') : (u.activity || ''), hasActivity: id === 'me' ? !!st.voiceAt : !!u.activity }; };
+    const memberGroups = [['online', 'ONLINE'], ['idle', 'IDLE'], ['offline', 'OFFLINE']].map(([k, label]) => {
+      const members = ids.filter(id => this.user(id).status === k).map(mk); return { label, count: members.length, members };
+    });
+
+    // voice tiles
+    const tiles = (st.voiceAt ? peopleIn(st.voiceAt) : []).map(id => {
+      const u = this.user(id), isMe = id === 'me', spk = isMe ? meSpeaking : !!st.speaking[id] && !st.localMuted[id];
+      const q = QUAL[id] || ['good', 40], vol = st.volumes[id] ?? 100;
+      return { name: u.name, hue: u.hue, isMe, speaking: spk,
+        muted: isMe ? st.muted && !st.deaf : !!(PST[id] && PST[id].muted), deaf: isMe ? st.deaf : !!(PST[id] && PST[id].deaf),
+        border: spk ? 'var(--accent)' : 'var(--border)',
+        qColor: st.conn === 'down' ? 'var(--danger)' : q[0] === 'good' ? 'var(--ok)' : q[0] === 'fair' ? 'var(--accent)' : 'var(--danger)',
+        qText: isMe ? (st.conn === 'p2p' ? 'P2P' : st.conn === 'relay' ? 'relay' : '—') : st.conn === 'down' ? '—' : q[1] + ' ms',
+        localMuted: !!st.localMuted[id], showVol: !isMe && st.hoverTile === id,
+        volFill: (vol / 2) + '%', volText: vol + '%',
+        onEnter: () => this.setState({ hoverTile: id }), onLeave: () => this.setState(s => s.hoverTile === id ? { hoverTile: null } : null),
+        onCtx: e => isMe ? e.preventDefault() : this.openCtx(e, id),
+        onVolDown: e => this.drag(e, p => this.setState(s => ({ volumes: { ...s.volumes, [id]: Math.round(p * 200) } }))) };
+    });
+
+    let ctx = { x: '0px', y: '0px', name: '', hue: 0, id: '', volText: '', volFill: '0%', localMuted: false, onVolDown: null, toggleLocal: null, copyId: null };
+    if (st.ctx) {
+      const id = st.ctx.id, u = this.user(id), vol = st.volumes[id] ?? 100;
+      ctx = { x: st.ctx.x + 'px', y: st.ctx.y + 'px', name: u.name, hue: u.hue, id: nodeId(u.name), volText: vol + '%', volFill: (vol / 2) + '%', localMuted: !!st.localMuted[id],
+        onVolDown: e => this.drag(e, p => this.setState(s => ({ volumes: { ...s.volumes, [id]: Math.round(p * 200) } }))),
+        toggleLocal: () => this.setState(s => ({ localMuted: { ...s.localMuted, [id]: !s.localMuted[id] }, ctx: null })),
+        copyId: () => { this.setState({ ctx: null }); this.toast('Node ID copied'); } };
+    }
+
+    // onboarding
+    const o = st.onb, setOnb = p => this.setState(s => ({ onb: { ...s.onb, ...p } }));
+    const nameOk = o.name.trim().length >= 2;
+    const tClean = o.ticket.replace(/\s+/g, '');
+    const tValid = /^gbz1[a-z2-7]{40,}$/.test(tClean);
+    const spaceOk = o.spaceName.trim().length >= 2;
+    const cont = () => { if (nameOk) setOnb({ step: 2 }); };
+    const createGo = () => {
+      if (!spaceOk) return;
+      const id = 'x' + Date.now(), name = o.spaceName.trim();
+      this.setState(s => ({ extraSpaces: [...s.extraSpaces, { id, name, hue: hash(name) % 360 }], space: id, screen: 'main', myName: o.name.trim(), myHue: o.hue, inviteOpen: true, copied: false, onb: { ...s.onb, step: 1 } }));
+    };
+    const joinGo = () => {
+      if (!tValid || o.joining) return;
+      setOnb({ joining: true }); this.setState({ conn: 'connecting' });
+      setTimeout(() => { this.setState(s => ({ screen: 'main', space: 'rw', conn: 'p2p', myName: s.onb.name.trim() || s.myName, myHue: s.onb.hue, onb: { ...s.onb, step: 1, joining: false } })); this.toast('Joined Radiant Wombats'); }, 1500);
+    };
+
+    // settings
+    const setTab = t => this.setState({ settingsTab: t, dd: null });
+    const isVA = st.inputMode === 'va';
+    const N = 40;
+    const meter = Array.from({ length: N }, (_, i) => { const p = i / N, on = p < st.level;
+      return { bg: !on ? 'var(--bg-active)' : isVA ? (p >= st.threshold ? 'var(--accent)' : 'var(--text-3)') : 'var(--ok)' }; });
+    const mkDD = (which, list, idx, key) => ({ open: st.dd === which, value: list[idx], border: st.dd === which ? 'var(--accent)' : 'var(--border-strong)',
+      toggle: () => this.setState(s => ({ dd: s.dd === which ? null : which })),
+      opts: list.map((l, i) => ({ label: l, sel: i === idx, onClick: () => this.setState({ [key]: i, dd: null }) })) });
+    const relayRows = st.relays.map((r, i) => {
+      const status = st.conn === 'down' ? 'down' : r.st;
+      return { url: r.url, dot: status === 'ok' ? 'var(--ok)' : status === 'down' ? 'var(--danger)' : 'var(--accent)',
+        label: status === 'ok' ? 'Connected · ' + r.ms + ' ms' : status === 'down' ? 'Unreachable' : 'Checking…',
+        labelColor: status === 'down' ? 'var(--danger-text)' : 'var(--text-3)',
+        onRemove: () => { this.setState(s => ({ relays: s.relays.filter((_, j) => j !== i) })); this.toast('Relay removed', 'info'); } };
+    });
+    const canAdd = /^(https?|wss?):\/\/[^\s/]+\.[^\s]+$/.test(st.newRelay.trim());
+    const addRelay = () => {
+      if (!canAdd) return; const url = st.newRelay.trim();
+      this.setState(s => ({ newRelay: '', relays: [...s.relays, { url, st: 'checking' }] }));
+      setTimeout(() => { this.setState(s => ({ relays: s.relays.map(r => r.url === url ? { ...r, st: 'ok', ms: 30 + Math.floor(Math.random() * 90) } : r) })); this.toast('Relay connected'); }, 1300);
+    };
+    const pref = st.themePref ?? this.props.theme ?? 'dark';
+    const themeCards = [
+      ['dark', 'Dark', 'oklch(0.165 0.006 60)', 'oklch(0.195 0.006 60)', 'oklch(0.22 0.006 60)', 'oklch(0.37 0.008 60)'],
+      ['light', 'Light', 'oklch(0.915 0.006 70)', 'oklch(0.948 0.005 70)', 'oklch(0.988 0.003 80)', 'oklch(0.80 0.008 70)'],
+      ['system', 'Match system', 'oklch(0.165 0.006 60)', 'oklch(0.948 0.005 70)', 'oklch(0.988 0.003 80)', 'oklch(0.6 0.008 70)'],
+    ].map(([v, label, c0, c1, c2, c3]) => ({ label, c0, c1, c2, c3, border: v === pref ? 'var(--accent)' : 'var(--border)', outline: v === pref ? '1px solid var(--accent)' : 'none', onClick: () => this.setState({ themePref: v }) }));
+
+    const ticketStr = makeTicket(st.ticketSeed);
+    const showMembers = st.membersOpen && W >= 1100;
+    const typing = st.typingIn === rk;
+
+    return {
+      theme, accent: this.props.accent ?? 'lime', navItems, layoutSeg,
+      themeSeg: SEG([['dark', 'Dark'], ['light', 'Light']], theme, v => this.setState({ themePref: v })),
+      connSeg: SEG([['p2p', 'P2P'], ['relay', 'Relay'], ['connecting', 'Connecting'], ['down', 'Offline']], st.conn, v => this.setConn(v)),
+      sizeSeg: SEG([['1280', '1280×800'], ['960', '960×600']], st.winSize, v => this.setState({ winSize: v })),
+      isStage: scr !== 'components', isComponents: scr === 'components',
+      stageRef: this.stageRef, winRef: this.winRef, msgRef: this.msgRef,
+      winW: W + 'px', winH: H + 'px', scale: st.scale, boxW: W * st.scale + 'px', boxH: H * st.scale + 'px',
+      title: scr === 'onboarding' ? 'GameBudz' : 'GameBudz — ' + cur.name, showBadge: scr !== 'onboarding' || o.joining, badge: badges[st.conn],
+      showTitleMark: layout !== 'rail' || scr === 'onboarding',
+      isOnboarding: scr === 'onboarding', isApp, isMain: scr === 'main' || (scr === 'settings' && st.prevScreen !== 'voice'), isVoice: scr === 'voice' || (scr === 'settings' && st.prevScreen === 'voice'), isSettings: scr === 'settings',
+      showRail: layout === 'rail', showTabs: layout === 'tabs', showSwitcher: layout === 'switcher', notSwitcher: layout !== 'switcher',
+      sidebarW: layout === 'rail' ? '240px' : '264px', switcherOpen: st.switcherOpen && layout === 'switcher',
+      switcherBg: st.switcherOpen ? 'var(--bg-hover)' : 'transparent', toggleSwitcher: () => this.setState(s => ({ switcherOpen: !s.switcherOpen })),
+      otherUnread: allSpaces.some(s => s.id !== st.space && (s.mentions || s.unread)),
+      spaces, curSpace: { name: cur.name, initials: initials(cur.name), bg: `oklch(0.58 0.1 ${cur.hue})` },
+      openCreate: () => this.setState(s => ({ screen: 'onboarding', switcherOpen: false, onb: { ...s.onb, step: 2, name: s.onb.name || s.myName, hue: s.myHue } })),
+      openInvite: () => this.setState({ inviteOpen: true, copied: false }),
+      textRooms, voiceRooms, inVoice: !!st.voiceAt, vbar, ptt, pttKey: st.pttKey,
+      goVoice: () => this.setState({ screen: 'voice' }),
+      disconnect: () => this.setState(s => ({ voiceAt: null, pttHeld: false, screen: s.screen === 'voice' ? 'main' : s.screen })),
+      me: { name: st.myName, hue: st.myHue, id: nodeId(st.myName), status: 'online', speaking: meSpeaking },
+      micBtn, deafBtn, patternAv: pattern,
+      toggleMute: () => this.setState(s => s.deaf ? { deaf: false, muted: false } : { muted: !s.muted }),
+      toggleDeaf: () => this.setState(s => ({ deaf: !s.deaf })),
+      openSettings: () => this.go('settings'),
+      openRelays: () => { this.go('settings'); this.setState({ settingsTab: 'relays' }); },
+      showDown: st.conn === 'down' && scr !== 'onboarding', showConnecting: st.conn === 'connecting' && scr !== 'onboarding', retry: () => this.retry(),
+      room: { name: roomDef.id, topic: roomDef.topic, hasTopic: !!roomDef.topic },
+      rows, hasMsgs: rows.length > 0, isEmptyRoom: rows.length === 0,
+      showTyping: typing, typingName: (USERS[st.typingWho] || USERS.rook).name,
+      composer: st.composer, composerPh: 'Message #' + roomDef.id,
+      onComposer: e => this.setState({ composer: e.target.value }),
+      onComposerKey: e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); this.send(); } },
+      send: () => this.send(),
+      sendBg: st.composer.trim() ? 'var(--accent)' : 'transparent', sendFg: st.composer.trim() ? 'var(--accent-fg)' : 'var(--text-3)',
+      showMembers, toggleMembers: () => this.setState(s => ({ membersOpen: !s.membersOpen })),
+      membersBtnBg: showMembers ? 'var(--bg-active)' : 'transparent', membersBtnFg: showMembers ? 'var(--text)' : 'var(--text-2)',
+      memberGroups,
+      vroom: { name: vName || 'lounge', count: tiles.length }, tiles,
+      showCtx: !!st.ctx, ctx, closeCtx: () => this.setState({ ctx: null }), closeCtxPrevent: e => { e.preventDefault(); this.setState({ ctx: null }); },
+      // onboarding
+      onbStepLabel: o.step === 1 ? 'step 1 of 2' : 'step 2 of 2',
+      onbS1: o.step === 1, onbS2: o.step === 2, onbCreate: o.step === 3, onbJoin: o.step === 4,
+      onbName: o.name, onbHue: o.hue, onbAvatarLabel: o.name.trim() || '?',
+      setOnbName: e => setOnb({ name: e.target.value }), onbNameKey: e => { if (e.key === 'Enter') cont(); },
+      shuffleHue: () => setOnb({ hue: Math.floor(Math.random() * 360) }),
+      contBg: nameOk ? 'var(--accent)' : 'var(--bg-3)', contFg: nameOk ? 'var(--accent-fg)' : 'var(--text-3)', contCursor: nameOk ? 'pointer' : 'not-allowed',
+      onbContinue: cont, onbBack: () => setOnb({ step: o.step >= 3 ? 2 : 1, joining: false }),
+      chooseCreate: () => setOnb({ step: 3 }), chooseJoin: () => setOnb({ step: 4 }),
+      onbSpaceName: o.spaceName, setOnbSpace: e => setOnb({ spaceName: e.target.value }), onbSpaceKey: e => { if (e.key === 'Enter') createGo(); },
+      createBg: spaceOk ? 'var(--accent)' : 'var(--bg-3)', createFg: spaceOk ? 'var(--accent-fg)' : 'var(--text-3)', onbCreateGo: createGo,
+      onbTicket: o.ticket, setOnbTicket: e => setOnb({ ticket: e.target.value }), pasteTicket: () => setOnb({ ticket: makeTicket(7) }),
+      ticketOk: tValid, ticketErr: tClean.length > 0 && !tValid,
+      ticketBorder: tValid ? 'var(--ok)' : tClean.length > 0 ? 'var(--danger)' : 'var(--border-strong)',
+      joining: o.joining, joinLabel: o.joining ? 'Connecting via relay…' : 'Join space',
+      joinBg: tValid ? 'var(--accent)' : 'var(--bg-3)', joinFg: tValid ? 'var(--accent-fg)' : 'var(--text-3)', onbJoinGo: joinGo,
+      // invite
+      inviteOpen: st.inviteOpen && isApp, closeInvite: () => this.setState({ inviteOpen: false }), stop: e => e.stopPropagation(),
+      ticketStr, ticketLen: ticketStr.length, ticketBoxBorder: st.copied ? 'var(--ok)' : 'var(--border)',
+      copyIcon: st.copied ? 'icon-check' : 'icon-copy', copyLabel: st.copied ? 'Copied' : 'Copy ticket',
+      copyTicket: () => { try { navigator.clipboard && navigator.clipboard.writeText(ticketStr).catch(() => {}); } catch (e) {} this.setState({ copied: true }); this.toast('Invite ticket copied'); },
+      shareTg: () => this.toast('Opening Telegram…', 'info'),
+      regenTicket: () => { this.setState(s => ({ ticketSeed: s.ticketSeed + 1, copied: false })); this.toast('New ticket. The previous one no longer works.', 'info'); },
+      // settings
+      setTabs: [['audio', 'Audio', 'icon-mic'], ['relays', 'Relays', 'icon-radio-tower'], ['appearance', 'Appearance', 'icon-palette']].map(([v, label, icon]) => ({ label, icon, bg: st.settingsTab === v ? 'var(--bg-active)' : 'transparent', fg: st.settingsTab === v ? 'var(--text)' : 'var(--text-2)', onClick: () => setTab(v) })),
+      isAudio: st.settingsTab === 'audio', isRelays: st.settingsTab === 'relays', isAppearance: st.settingsTab === 'appearance',
+      closeSettings: () => this.setState(s => ({ screen: s.prevScreen, dd: null })),
+      ddIn: mkDD('in', DEV_IN, st.inDev, 'inDev'), ddOut: mkDD('out', DEV_OUT, st.outDev, 'outDev'),
+      modeSeg: SEG([['va', 'Voice activity', 'icon-audio-lines'], ['ptt', 'Push to talk', 'icon-keyboard']], st.inputMode, v => this.setState({ inputMode: v, pttHeld: false })),
+      isVA, isPTT: !isVA, meter, threshPct: (st.threshold * 100) + '%', threshDb: Math.round(-60 + st.threshold * 60) + ' dB',
+      meterLabel: isVA ? 'Input level & sensitivity' : 'Input level',
+      meterStatus: isVA ? (st.level > st.threshold ? 'Sending' : 'Below threshold') : (st.pttHeld ? 'Sending' : 'Hold ' + st.pttKey + ' to send'),
+      meterStatusColor: (isVA ? st.level > st.threshold : st.pttHeld) ? 'var(--accent-text)' : 'var(--text-3)',
+      meterCursor: isVA ? 'ew-resize' : 'default',
+      onThreshDown: e => { if (isVA) this.drag(e, p => this.setState({ threshold: Math.max(0.05, Math.min(0.95, p)) })); },
+      recordKey: () => this.setState({ recording: true }),
+      keyLabel: st.recording ? 'Press a key…' : st.pttKey, keyBorder: st.recording ? 'var(--accent)' : 'var(--border-strong)', keyFg: st.recording ? 'var(--accent-text)' : 'var(--text)',
+      echoT: TOG(st.echo, () => this.setState(s => ({ echo: !s.echo }))), noiseT: TOG(st.noise, () => this.setState(s => ({ noise: !s.noise }))),
+      relayRows, newRelay: st.newRelay, onNewRelay: e => this.setState({ newRelay: e.target.value }), onNewRelayKey: e => { if (e.key === 'Enter') addRelay(); },
+      addRelay, addBg: canAdd ? 'var(--accent)' : 'var(--bg-3)', addFg: canAdd ? 'var(--accent-fg)' : 'var(--text-3)',
+      themeCards,
+      densitySeg: SEG([['compact', 'Compact'], ['comfortable', 'Comfortable']], st.density, v => this.setState({ density: v })),
+      avatarSeg: SEG([['initials', 'Initials'], ['pattern', 'Pattern']], st.avatarStyle, v => this.setState({ avatarStyle: v })),
+      // toasts
+      toasts: st.toasts.map(t => ({ text: t.text, icon: t.kind === 'ok' ? 'icon-circle-check' : t.kind === 'err' ? 'icon-circle-alert' : 'icon-info', color: t.kind === 'ok' ? 'var(--ok)' : t.kind === 'err' ? 'var(--danger-text)' : 'var(--accent-text)' })),
+      // components page
+      swatches: SWATCHES.map(([name, use]) => ({ name, use, value: name.startsWith('--accent') ? 'accent tweak · ' + (this.props.accent ?? 'lime') : SWATCH_VALS[theme][name] })),
+      spacing: [4, 8, 12, 16, 20, 24, 32, 40].map(v => ({ label: v + 'px', w: v * 4 + 'px' })),
+      radii: [['4', '4 · chip'], ['6', '6 · button'], ['8', '8 · card'], ['10', '10 · tile'], ['12', '12 · modal'], ['999', 'full · dot']].map(([v, label]) => ({ v: v + 'px', label })),
+    };
+  }
+}
+</script>
+</body>
+</html>
