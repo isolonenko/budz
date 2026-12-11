@@ -22,7 +22,7 @@ use tokio::sync::mpsc::UnboundedReceiver;
 use crate::{
     components::{
         AvatarOpts, IconState, Status, Variant, avatar, button, icon, icon_button, initials, logo,
-        section_label, segment, segmented, short_id, spinner, toggle, transparent,
+        section_label, segment, segmented, short_id, spinner, toggle, transparent, volume_slider,
     },
     input::{Changed, Submit, TextInput},
     onboarding::{Onboarding, OnboardingEvent, Step, field},
@@ -166,6 +166,8 @@ pub struct Workspace {
     transmitting: bool,
     input_db: f32,
     ptt_down: bool,
+    /// Per-member playback volume (percent) and mute-for-me, persisted in prefs.
+    peer_mix: HashMap<EndpointId, (u16, bool)>,
     /// A newer, signature-verified release.
     update: Option<budz_core::update::Manifest>,
     focus: FocusHandle,
@@ -292,6 +294,16 @@ impl Workspace {
         })
         .detach();
 
+        let peer_mix = profile
+            .prefs_with_prefix("mix.")
+            .into_iter()
+            .filter_map(|(id, v)| {
+                let id: EndpointId = id.parse().ok()?;
+                let (pct, muted) = v.split_once(',')?;
+                Some((id, (pct.parse().ok()?, muted == "1")))
+            })
+            .collect();
+
         Self {
             svc,
             prefs: Prefs::load(&profile),
@@ -330,6 +342,7 @@ impl Workspace {
             input_db: -90.,
             ptt_down: false,
             update: None,
+            peer_mix,
             focus: cx.focus_handle(),
             _subs: subs,
         }
@@ -425,6 +438,33 @@ impl Workspace {
         self.list.reset(0);
         self.svc.send(Command::LoadHistory { space, room });
         window.focus(&self.composer.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    pub(crate) fn mix_of(&self, peer: &EndpointId) -> (u16, bool) {
+        self.peer_mix.get(peer).copied().unwrap_or((100, false))
+    }
+
+    pub(crate) fn set_peer_mix(
+        &mut self,
+        peer: EndpointId,
+        pct: u16,
+        muted: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if self.mix_of(&peer) == (pct, muted) {
+            return;
+        }
+        self.peer_mix.insert(peer, (pct, muted));
+        let _ = self.profile.set_pref(
+            &format!("mix.{peer}"),
+            &format!("{pct},{}", u8::from(muted)),
+        );
+        self.svc.send(Command::PeerMix {
+            peer,
+            gain: pct as f32 / 100.0,
+            muted,
+        });
         cx.notify();
     }
 
@@ -579,6 +619,13 @@ impl Workspace {
         match ev {
             ServiceEvent::Ready { me, spaces } => {
                 self.me = Some(me);
+                for (peer, (pct, muted)) in &self.peer_mix {
+                    self.svc.send(Command::PeerMix {
+                        peer: *peer,
+                        gain: *pct as f32 / 100.0,
+                        muted: *muted,
+                    });
+                }
                 self.conn = Conn::Ready;
                 for s in spaces {
                     self.add_space(s);
@@ -1885,7 +1932,9 @@ impl Workspace {
     ) -> impl IntoElement {
         let size = window.viewport_size();
         let x = menu.pos.x.min(size.width - px(250.));
-        let y = menu.pos.y.min(size.height - px(140.));
+        let y = menu.pos.y.min(size.height - px(240.));
+        let is_me = Some(menu.member) == self.me;
+        let (pct, muted_for_me) = self.mix_of(&menu.member);
         let item = |id: &'static str, icon_name: &'static str, label: &'static str, color: Rgba| {
             let hover = t.bg_hover;
             div()
@@ -1955,6 +2004,57 @@ impl Workspace {
                                     .child(short_id(&menu.member)),
                             ),
                     )
+                    .when(!is_me, |d| {
+                        let entity = cx.entity();
+                        d.child(
+                            div()
+                                .pt(px(6.))
+                                .px(px(8.))
+                                .pb(px(10.))
+                                .flex()
+                                .flex_col()
+                                .gap(px(6.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_between()
+                                        .text_size(px(12.))
+                                        .text_color(t.text2)
+                                        .child("User volume")
+                                        .child(
+                                            div()
+                                                .font_family("JetBrains Mono")
+                                                .text_size(px(11.))
+                                                .child(format!("{pct}%")),
+                                        ),
+                                )
+                                .child(volume_slider(
+                                    t,
+                                    "menu-volume",
+                                    pct,
+                                    t.bg2,
+                                    move |v, _, cx| {
+                                        entity.update(cx, |this, cx| {
+                                            this.set_peer_mix(member, v, muted_for_me, cx)
+                                        });
+                                    },
+                                )),
+                        )
+                        .child(div().my(px(2.)).h(px(1.)).bg(t.border))
+                        .child(
+                            item("menu-mute-for-me", "volume-x", "Mute for me", t.text)
+                                .when(muted_for_me, |d| {
+                                    d.child(div().ml_auto().child(icon(
+                                        "check",
+                                        14.,
+                                        t.accent_text,
+                                    )))
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.set_peer_mix(member, pct, !muted_for_me, cx);
+                                })),
+                        )
+                    })
                     .child(div().my(px(2.)).h(px(1.)).bg(t.border))
                     .child(
                         item("menu-copy-id", "copy", "Copy node ID", t.text).on_click(cx.listener(

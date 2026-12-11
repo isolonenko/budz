@@ -97,6 +97,8 @@ struct Shared {
     ptt: AtomicBool,
     mode: Mutex<InputMode>,
     peers: Mutex<HashMap<PeerId, PeerState>>,
+    /// Per-peer playback gain (1.0 = 100%) and local mute, set from the UI.
+    mixes: Mutex<HashMap<PeerId, (f32, bool)>>,
     levels: Mutex<Levels>,
 }
 
@@ -142,6 +144,7 @@ impl Engine {
             ptt: AtomicBool::new(false),
             mode: Mutex::new(cfg.mode),
             peers: Mutex::new(HashMap::new()),
+            mixes: Mutex::new(HashMap::new()),
             levels: Mutex::new(Levels::default()),
         });
 
@@ -212,6 +215,15 @@ impl Engine {
 
     pub fn remove_peer(&self, peer: &PeerId) {
         self.shared.peers.lock().unwrap().remove(peer);
+    }
+
+    /// Playback volume for one peer: `gain` 0.0–2.0, `muted` silences them for us only.
+    pub fn set_peer_mix(&self, peer: PeerId, gain: f32, muted: bool) {
+        self.shared
+            .mixes
+            .lock()
+            .unwrap()
+            .insert(peer, (gain.clamp(0.0, 2.0), muted));
     }
 
     pub fn set_muted(&self, muted: bool) {
@@ -457,6 +469,7 @@ fn process(
         mix.fill(0.0);
         let mut peer_levels = Vec::new();
         {
+            let mixes = shared.mixes.lock().unwrap().clone();
             let mut peers = shared.peers.lock().unwrap();
             for (id, peer) in peers.iter_mut() {
                 if peer.pending.len() < BLOCK {
@@ -478,8 +491,12 @@ fn process(
                     if db(&block) < PEER_SPEAKING_DB {
                         peer.speaking = false;
                     }
-                    for (m, s) in mix.iter_mut().zip(block) {
-                        *m += s;
+                    // Speaking reflects them talking, even if we turned them down.
+                    let (gain, muted_for_me) = mixes.get(id).copied().unwrap_or((1.0, false));
+                    if !muted_for_me {
+                        for (m, s) in mix.iter_mut().zip(block) {
+                            *m += s * gain;
+                        }
                     }
                 } else {
                     peer.speaking = false;

@@ -320,6 +320,76 @@ pub fn segment(t: &Theme, id: impl Into<ElementId>, label: &str, selected: bool)
         .child(label.to_owned())
 }
 
+/// Volume slider, 0–200% in 10% steps (SPEC §4.17). Click or drag; 100% is marked.
+/// `surface` is the background the knob's ring blends into.
+pub fn volume_slider(
+    t: &Theme,
+    id: &str,
+    pct: u16,
+    surface: Rgba,
+    on_set: impl Fn(u16, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> Div {
+    let on_set = std::rc::Rc::new(on_set);
+    let steps = 20u16;
+    let current = (pct.min(200) + 5) / 10;
+    let mut row = div().h(px(16.)).flex().items_center();
+    for i in 0..=steps {
+        let value = i * 10;
+        let (down, moved) = (on_set.clone(), on_set.clone());
+        let filled = i <= current;
+        row = row.child(
+            div()
+                .id(SharedString::from(format!("{id}-{i}")))
+                .relative()
+                .flex_1()
+                .h(px(16.))
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .child(
+                    div()
+                        .w_full()
+                        .h(px(4.))
+                        .when(i == 0, |d| d.rounded_l(px(2.)))
+                        .when(i == steps, |d| d.rounded_r(px(2.)))
+                        .bg(if filled { t.accent } else { t.bg_active }),
+                )
+                .when(i == 10, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(3.))
+                            .left_1_2()
+                            .w(px(1.))
+                            .h(px(10.))
+                            .bg(t.text3),
+                    )
+                })
+                .when(i == current, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(1.))
+                            .left_1_2()
+                            .ml(px(-7.))
+                            .size(px(14.))
+                            .rounded_full()
+                            .bg(t.text)
+                            .border_2()
+                            .border_color(surface),
+                    )
+                })
+                .on_mouse_down(gpui::MouseButton::Left, move |_, w, cx| down(value, w, cx))
+                .on_mouse_move(move |ev, w, cx| {
+                    if ev.pressed_button == Some(gpui::MouseButton::Left) {
+                        moved(value, w, cx);
+                    }
+                }),
+        );
+    }
+    row
+}
+
 pub fn transparent() -> Rgba {
     Rgba {
         r: 0.,

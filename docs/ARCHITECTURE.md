@@ -79,7 +79,7 @@ Developed on macOS. Every dependency supports Windows and Linux (X11/Wayland), b
 - [x] **M1.5** — identity in keychain, signed membership, invites, E2E encryption, post-quantum key exchange and key wrapping (see SECURITY.md)
 - [x] **M2** — presence (online/idle/offline heartbeats), typing, join/leave sounds, direct-vs-relay badge with RTT
 - [x] **M3** — voice rooms with AEC/NS/AGC, voice activity or push-to-talk, mute/deafen, voice screen and Audio settings (mesh-ready)
-- [ ] **M4** — mesh voice ≤6, speaking indicator, per-user volume
+- [x] **M4** — per-member volume (0–200%) and mute-for-me, from the right-click menu and tile hover, remembered per member; mesh voice
 - [ ] **M5** — attachments, relay TLS + `install.sh`, relay rotation, always-on member
 - [ ] **M6** — SFU mode, Telegram notification bot
 

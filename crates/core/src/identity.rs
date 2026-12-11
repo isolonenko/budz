@@ -156,6 +156,19 @@ impl Profile {
             .map(|(_, v)| v.trim().to_owned())
     }
 
+    /// All preferences whose key starts with `prefix`, as (rest of key, value).
+    pub fn prefs_with_prefix(&self, prefix: &str) -> Vec<(String, String)> {
+        let text = std::fs::read_to_string(self.dir.join("prefs.txt")).unwrap_or_default();
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .filter_map(|(k, v)| {
+                k.trim()
+                    .strip_prefix(prefix)
+                    .map(|rest| (rest.to_owned(), v.trim().to_owned()))
+            })
+            .collect()
+    }
+
     pub fn set_pref(&self, key: &str, value: &str) -> anyhow::Result<()> {
         let path = self.dir.join("prefs.txt");
         let text = std::fs::read_to_string(&path).unwrap_or_default();

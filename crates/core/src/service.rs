@@ -66,6 +66,12 @@ pub enum Command {
         echo_cancellation: bool,
         noise_suppression: bool,
     },
+    /// Per-member playback volume (0.0–2.0) and local mute.
+    PeerMix {
+        peer: crate::EndpointId,
+        gain: f32,
+        muted: bool,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -249,6 +255,7 @@ async fn handle(
             echo_cancellation,
             noise_suppression,
         } => node.set_audio_processing(echo_cancellation, noise_suppression),
+        Command::PeerMix { peer, gain, muted } => node.set_peer_mix(peer, gain, muted),
     }
     Ok(())
 }

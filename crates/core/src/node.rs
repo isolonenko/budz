@@ -93,6 +93,8 @@ struct Inner {
     /// Voice room of each member, per space (from presence).
     voice_states: Mutex<HashMap<(SpaceId, EndpointId), VoiceState>>,
     voice_mode: Mutex<budz_voice::InputMode>,
+    /// Per-member playback gain and local mute, kept across voice sessions.
+    peer_mixes: Mutex<HashMap<EndpointId, (f32, bool)>>,
     /// Echo cancellation, noise suppression (applied when joining voice).
     voice_processing: Mutex<(bool, bool)>,
     /// Last presence per (space, member).
@@ -190,6 +192,7 @@ impl Node {
             voice_states: Mutex::new(HashMap::new()),
             voice_mode: Mutex::new(budz_voice::EngineConfig::default().mode),
             voice_processing: Mutex::new((true, true)),
+            peer_mixes: Mutex::new(HashMap::new()),
             seen: Mutex::new(HashMap::new()),
             conns,
         });
@@ -429,6 +432,9 @@ impl Node {
             })
         })
         .await??;
+        for (peer, (gain, muted)) in self.inner.peer_mixes.lock().unwrap().iter() {
+            engine.set_peer_mix(*peer.as_bytes(), *gain, *muted);
+        }
         let engine = Arc::new(engine);
         let conns: Arc<Mutex<HashMap<EndpointId, Connection>>> = Arc::default();
         // Fan our packets out to every voice connection. Ends when the engine stops.
@@ -481,6 +487,18 @@ impl Node {
             s.engine.set_deafened(deafened);
         }
         self.inner.announce_all().await;
+    }
+
+    /// How loud `peer` plays for us (0.0–2.0) and whether we've muted them locally.
+    pub fn set_peer_mix(&self, peer: EndpointId, gain: f32, muted: bool) {
+        self.inner
+            .peer_mixes
+            .lock()
+            .unwrap()
+            .insert(peer, (gain, muted));
+        if let Some(s) = self.inner.voice.lock().unwrap().as_ref() {
+            s.engine.set_peer_mix(*peer.as_bytes(), gain, muted);
+        }
     }
 
     /// Takes effect the next time we join voice.

@@ -4,9 +4,11 @@
 use budz_core::{EndpointId, RoomKind, SpaceId, VoiceState, service::Command};
 use gpui::{AnyElement, Context, FontWeight, Rgba, SharedString, Window, div, prelude::*, px};
 
-use super::{SpaceState, ToastKind, Workspace};
+use super::{MemberMenu, SpaceState, ToastKind, Workspace};
 use crate::{
-    components::{AvatarOpts, IconState, avatar, icon, icon_button, segment, segmented, toggle},
+    components::{
+        AvatarOpts, IconState, avatar, icon, icon_button, segment, segmented, toggle, volume_slider,
+    },
     sounds::{self, Sound},
     theme::{self, Theme},
 };
@@ -77,6 +79,34 @@ impl Workspace {
         if self.prefs.sounds {
             sounds::play(Sound::Leave);
         }
+        cx.notify();
+    }
+
+    /// Right-click on a voice participant (never ourselves).
+    fn open_participant_menu(
+        &mut self,
+        space: SpaceId,
+        peer: EndpointId,
+        name: String,
+        pos: gpui::Point<gpui::Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if Some(peer) == self.me {
+            return;
+        }
+        let can_remove = self.space(space).is_some_and(|s| {
+            s.my_role == Some(budz_core::Role::Owner)
+                && s.roles
+                    .get(&peer)
+                    .is_some_and(|r| *r != budz_core::Role::Owner)
+        });
+        self.menu = Some(MemberMenu {
+            space,
+            member: peer,
+            name,
+            can_remove,
+            pos,
+        });
         cx.notify();
     }
 
@@ -221,6 +251,8 @@ impl Workspace {
                     .into_any_element(),
             );
             for p in people {
+                let (pid, pname, space_id) = (p.id, p.name.clone(), space.id);
+                let muted_for_me = self.mix_of(&p.id).1;
                 let mut o = AvatarOpts::new(18., p.hue, t.bg1);
                 o.speaking = p.speaking && !p.muted;
                 o.pattern = self.prefs.pattern_avatars;
@@ -246,12 +278,25 @@ impl Workspace {
                                 .text_color(if p.speaking { t.text } else { t.text2 })
                                 .child(p.name),
                         )
+                        .when(muted_for_me, |d| d.child(icon("volume-x", 12., t.text3)))
                         .when(p.muted && !p.deafened, |d| {
                             d.child(icon("mic-off", 12., t.danger_text))
                         })
                         .when(p.deafened, |d| {
                             d.child(icon("headphone-off", 12., t.danger_text))
                         })
+                        .on_mouse_down(
+                            gpui::MouseButton::Right,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                this.open_participant_menu(
+                                    space_id,
+                                    pid,
+                                    pname.clone(),
+                                    ev.position,
+                                    cx,
+                                )
+                            }),
+                        )
                         .into_any_element(),
                 );
             }
@@ -436,7 +481,7 @@ impl Workspace {
         for row in people.chunks(cols) {
             let mut r = div().flex().gap(px(12.));
             for p in row {
-                r = r.child(self.render_tile(t, p).flex_1());
+                r = r.child(self.render_tile(t, space_id, p, cx).flex_1());
             }
             for _ in row.len()..cols {
                 r = r.child(div().flex_1());
@@ -602,7 +647,16 @@ impl Workspace {
         )
     }
 
-    fn render_tile(&self, t: &Theme, p: &Participant) -> gpui::Div {
+    fn render_tile(
+        &self,
+        t: &Theme,
+        space: SpaceId,
+        p: &Participant,
+        cx: &mut Context<Self>,
+    ) -> gpui::Div {
+        let (pct, muted_for_me) = self.mix_of(&p.id);
+        let group = SharedString::from(format!("tile-{}", p.id));
+        let (pid, pname) = (p.id, p.name.clone());
         let mut o = AvatarOpts::new(72., p.hue, t.bg1);
         o.speaking = p.speaking && !p.muted;
         o.pattern = self.prefs.pattern_avatars;
@@ -627,6 +681,7 @@ impl Workspace {
             }
         };
         div()
+            .group(group.clone())
             .relative()
             .h(px(190.))
             .rounded(px(10.))
@@ -676,12 +731,67 @@ impl Workspace {
                                 .child("(you)"),
                         )
                     })
+                    .when(muted_for_me, |d| {
+                        d.child(icon("volume-x", 12., t.danger_text))
+                    })
                     .when(p.muted && !p.deafened, |d| {
                         d.child(icon("mic-off", 12., t.danger_text))
                     })
                     .when(p.deafened, |d| {
                         d.child(icon("headphone-off", 12., t.danger_text))
-                    }),
+                    })
+                    // Others: the chip gives way to a volume bar on hover (SPEC §5.2).
+                    .when(!p.me, |d| d.group_hover(group.clone(), |s| s.opacity(0.))),
+            )
+            .when(!p.me, |d| {
+                let entity = cx.entity();
+                let peer = p.id;
+                d.child(
+                    div()
+                        .absolute()
+                        .left(px(10.))
+                        .right(px(10.))
+                        .bottom(px(10.))
+                        .h(px(30.))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .rounded(px(6.))
+                        .bg(t.bg2)
+                        .border_1()
+                        .border_color(t.border_strong)
+                        .opacity(0.)
+                        .group_hover(group, |s| s.opacity(1.))
+                        .child(icon("volume-2", 14., t.text2))
+                        .child(div().flex_1().child(volume_slider(
+                            t,
+                            &format!("tile-vol-{peer}"),
+                            pct,
+                            t.bg2,
+                            move |v, _, cx| {
+                                entity.update(cx, |this, cx| {
+                                    this.set_peer_mix(peer, v, muted_for_me, cx)
+                                })
+                            },
+                        )))
+                        .child(
+                            div()
+                                .w(px(34.))
+                                .flex()
+                                .justify_end()
+                                .font_family("JetBrains Mono")
+                                .text_size(px(11.))
+                                .text_color(t.text2)
+                                .child(format!("{pct}%")),
+                        ),
+                )
+            })
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    this.open_participant_menu(space, pid, pname.clone(), ev.position, cx)
+                }),
             )
     }
 
