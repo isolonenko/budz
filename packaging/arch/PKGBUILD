@@ -2,7 +2,7 @@
 # AUR package "gamebudz-bin": repackages the official .deb from GitHub releases.
 # Update with: packaging/arch/update.sh <version>
 pkgname=gamebudz-bin
-pkgver=0.1.6
+pkgver=0.1.7
 pkgrel=1
 pkgdesc="Voice and chat for friends who game: peer-to-peer, end-to-end encrypted"
 arch=('x86_64')
@@ -13,7 +13,7 @@ provides=('gamebudz')
 conflicts=('gamebudz')
 options=('!debug' '!strip')
 source=("GameBudz-$pkgver.deb::https://github.com/isolonenko/budz/releases/download/v$pkgver/GameBudz-linux-amd64.deb")
-sha256sums=('274a4ae730cfb255830bea3fa9bbc9f3134313f21174d1717a13f6ac2ac4ca1e')
+sha256sums=('d286bed139e91bb053899dbd0c4ee1c8c70ffe903edc1243f2d205fd8a146aa4')
 
 package() {
   bsdtar -xf data.tar.* -C "$pkgdir"
