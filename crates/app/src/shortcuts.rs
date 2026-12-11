@@ -379,7 +379,7 @@ mod tests {
         let k = hk("ctrl-shift-m").unwrap();
         assert_eq!(display(k), "Shift Ctrl M");
         assert_eq!(
-            display(hk("alt-`").unwrap()).split(' ').last(),
+            display(hk("alt-`").unwrap()).split(' ').next_back(),
             Some("Backquote")
         );
         assert!(hk("f13").is_some(), "F-keys work alone");
