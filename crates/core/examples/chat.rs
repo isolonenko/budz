@@ -98,6 +98,7 @@ async fn main() -> anyhow::Result<()> {
                         svc.send(Command::Ticket { space: s.info.id });
                     }
                     ServiceEvent::Ticket { ticket, .. } => println!("> invite: {ticket}"),
+                    ServiceEvent::Backup { spaces, .. } => println!("> backup created ({spaces} spaces)"),
                     ServiceEvent::History { messages, .. } => {
                         for m in messages {
                             let who = m.author_name.unwrap_or_else(|| m.author.fmt_short().to_string());
