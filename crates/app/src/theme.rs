@@ -230,3 +230,13 @@ pub fn hue_for_name(name: &str) -> u16 {
     }
     (h % 360) as u16
 }
+
+/// Layout length in design pixels, scaled with the interface size.
+///
+/// Everything in the UI is sized in rems (16 design px = 1 rem), and the
+/// window's rem size is set from Settings › Appearance › Interface size, so
+/// one setting scales text, spacing and controls together. Use `gpui::px`
+/// only for real screen pixels (painting, window geometry).
+pub fn px(v: f32) -> gpui::Rems {
+    gpui::rems(v / 16.)
+}

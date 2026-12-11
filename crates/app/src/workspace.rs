@@ -7,6 +7,7 @@ use std::{
     time::Duration,
 };
 
+use crate::theme::px;
 use budz_core::{
     ChatMessage, CoreEvent, EndpointId, Link, Profile, RelayUrl, Role, Room, RoomKind, SpaceId,
     Status as Presence,
@@ -15,7 +16,7 @@ use budz_core::{
 use gpui::{
     AnyElement, ClipboardItem, Context, Entity, FocusHandle, Focusable, FontWeight, HighlightStyle,
     ListAlignment, ListState, MouseButton, Rgba, SharedString, StyledText, Subscription, Window,
-    actions, div, list, prelude::*, px,
+    actions, div, list, prelude::*,
 };
 use tokio::sync::mpsc::UnboundedReceiver;
 
@@ -39,7 +40,16 @@ mod files_ui;
 #[path = "voice_ui.rs"]
 mod voice_ui;
 
-actions!(workspace, [Dismiss]);
+actions!(workspace, [Dismiss, ZoomIn, ZoomOut, ZoomReset]);
+
+/// Interface sizes offered in Settings and stepped through with Cmd/Ctrl +/−.
+const UI_SIZES: [u16; 7] = [90, 100, 110, 125, 140, 160, 180];
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Edge {
+    Sidebar,
+    Members,
+}
 
 const TOAST_MS: u64 = 2600;
 /// How long a typing hint lasts without a repeat, and how often we send one.
@@ -48,6 +58,11 @@ const TYPING_EVERY: Duration = Duration::from_secs(3);
 /// No input for this long marks us idle.
 const IDLE_AFTER: Duration = Duration::from_secs(5 * 60);
 const MEMBERS_MIN_WIDTH: f32 = 1100.;
+/// Limits for dragged column widths (design px).
+const SIDEBAR_RANGE: (f32, f32) = (200., 480.);
+const MEMBERS_RANGE: (f32, f32) = (200., 440.);
+/// The server rail's width, left of the sidebar.
+const RAIL_W: f32 = 61.;
 
 struct MemberInfo {
     name: String,
@@ -196,6 +211,10 @@ pub struct Workspace {
     sidebar_w: f32,
     members_w: f32,
     chat_w: f32,
+    /// Interface scale (1.0 = 16 px per rem), from prefs or the display size.
+    ui_scale: f32,
+    /// Column edge being dragged.
+    resizing: Option<Edge>,
     /// A newer, signature-verified release.
     update: Option<budz_core::update::Manifest>,
     focus: FocusHandle,
@@ -349,7 +368,7 @@ impl Workspace {
             active_space: None,
             active_room: None,
             messages: Vec::new(),
-            list: ListState::new(0, ListAlignment::Bottom, px(400.)),
+            list: ListState::new(0, ListAlignment::Bottom, gpui::px(400.)),
             composer,
             relay_input,
             name_input,
@@ -382,6 +401,8 @@ impl Workspace {
             sidebar_w: 241.,
             members_w: 225.,
             chat_w: 700.,
+            ui_scale: 1.,
+            resizing: None,
             peer_mix,
             backup_text: None,
             files: HashMap::new(),
@@ -585,12 +606,66 @@ impl Workspace {
         .detach();
     }
 
+    /// Window width in design px (what `px()` lengths are measured in).
+    fn design_width(&self, window: &Window) -> f32 {
+        f32::from(window.viewport_size().width) / self.ui_scale
+    }
+
+    /// Automatic interface size: larger on big displays, where 100% looks tiny.
+    fn auto_scale(window: &Window, cx: &gpui::App) -> f32 {
+        let w = window
+            .display(cx)
+            .map(|d| f32::from(d.bounds().size.width))
+            .unwrap_or(1440.);
+        match w {
+            w if w >= 3000. => 1.4,
+            w if w >= 2400. => 1.25,
+            w if w >= 1900. => 1.1,
+            _ => 1.0,
+        }
+    }
+
+    fn effective_ui_size(&self) -> u16 {
+        (self.ui_scale * 100.).round() as u16
+    }
+
+    fn set_ui_size(&mut self, size: u16, window: &mut Window, cx: &mut Context<Self>) {
+        let mut np = self.prefs;
+        np.ui_size = size;
+        self.set_prefs(np, window, cx);
+    }
+
+    fn zoom(&mut self, step: i32, window: &mut Window, cx: &mut Context<Self>) {
+        let cur = self.effective_ui_size();
+        let next = if step > 0 {
+            UI_SIZES.into_iter().find(|s| *s > cur)
+        } else {
+            UI_SIZES.into_iter().rev().find(|s| *s < cur)
+        };
+        if let Some(size) = next {
+            self.set_ui_size(size, window, cx);
+            self.toast(ToastKind::Info, format!("Interface size {size}%"), cx);
+        }
+    }
+
     /// Fluid columns: rail fixed, sidebar and members scale with the window
-    /// (within limits), chat takes the rest. Members hide on narrow windows.
-    fn compute_layout(&mut self, window: &Window) {
-        let vw = f32::from(window.viewport_size().width);
-        self.sidebar_w = (vw * 0.19).clamp(232., 320.);
-        self.members_w = (vw * 0.17).clamp(220., 300.);
+    /// (within limits) unless dragged, chat takes the rest. Members hide on
+    /// narrow windows.
+    fn compute_layout(&mut self, window: &mut Window, cx: &gpui::App) {
+        self.ui_scale = match self.prefs.ui_size {
+            0 => Self::auto_scale(window, cx),
+            pct => f32::from(pct.clamp(50, 250)) / 100.,
+        };
+        window.set_rem_size(gpui::px(16. * self.ui_scale));
+        let vw = self.design_width(window);
+        self.sidebar_w = match self.prefs.sidebar_w {
+            0 => (vw * 0.19).clamp(232., 320.),
+            w => f32::from(w).clamp(SIDEBAR_RANGE.0, SIDEBAR_RANGE.1),
+        };
+        self.members_w = match self.prefs.members_w {
+            0 => (vw * 0.17).clamp(220., 300.),
+            w => f32::from(w).clamp(MEMBERS_RANGE.0, MEMBERS_RANGE.1),
+        };
         let members = self.prefs.members_open && vw >= MEMBERS_MIN_WIDTH;
         self.chat_w = vw - 61. - self.sidebar_w - if members { self.members_w } else { 0. };
     }
@@ -1327,8 +1402,62 @@ impl Workspace {
 
     // ── sidebar ──────────────────────────────────────────────
 
+    /// Follows the pointer while a column edge is dragged (`x` in window px).
+    fn drag_edge(&mut self, edge: Edge, x: f32, window: &Window, cx: &mut Context<Self>) {
+        let x = x / self.ui_scale;
+        match edge {
+            Edge::Sidebar => {
+                let w = (x - RAIL_W).clamp(SIDEBAR_RANGE.0, SIDEBAR_RANGE.1);
+                self.prefs.sidebar_w = w.round() as u16;
+            }
+            Edge::Members => {
+                let w = (self.design_width(window) - x).clamp(MEMBERS_RANGE.0, MEMBERS_RANGE.1);
+                self.prefs.members_w = w.round() as u16;
+            }
+        }
+        cx.notify();
+    }
+
+    /// A thin grab strip on a column's inner edge: drag to resize, double-click
+    /// to go back to automatic width.
+    fn resize_handle(&self, t: &Theme, edge: Edge, cx: &mut Context<Self>) -> impl IntoElement {
+        let accent = t.accent;
+        let active = self.resizing == Some(edge);
+        div()
+            .id(match edge {
+                Edge::Sidebar => "resize-sidebar",
+                Edge::Members => "resize-members",
+            })
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .when(edge == Edge::Sidebar, |d| d.right(gpui::px(-3.)))
+            .when(edge == Edge::Members, |d| d.left(gpui::px(-3.)))
+            .w(gpui::px(6.))
+            .cursor_col_resize()
+            .when(active, |d| d.bg(accent.opacity(0.5)))
+            .hover(move |s| s.bg(accent.opacity(0.35)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                    if ev.click_count >= 2 {
+                        match edge {
+                            Edge::Sidebar => this.prefs.sidebar_w = 0,
+                            Edge::Members => this.prefs.members_w = 0,
+                        }
+                        this.prefs.save(&this.profile);
+                    } else {
+                        this.resizing = Some(edge);
+                    }
+                    cx.stop_propagation();
+                    cx.notify();
+                }),
+            )
+    }
+
     fn render_sidebar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = div()
+            .relative()
             .w(px(self.sidebar_w))
             .h_full()
             .flex_none()
@@ -1465,6 +1594,7 @@ impl Workspace {
         col.child(rooms)
             .children(self.render_voice_bar(t, cx))
             .child(self.render_user_panel(t, cx))
+            .child(self.resize_handle(t, Edge::Sidebar, cx))
     }
 
     fn prompt_new_room(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1596,7 +1726,7 @@ impl Workspace {
             return screen;
         }
         let show_members =
-            self.prefs.members_open && window.viewport_size().width >= px(MEMBERS_MIN_WIDTH);
+            self.prefs.members_open && self.design_width(window) >= MEMBERS_MIN_WIDTH;
         let room = self
             .active()
             .and_then(|s| {
@@ -2005,6 +2135,7 @@ impl Workspace {
     fn render_members(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = div()
             .id("members")
+            .relative()
             .w(px(self.members_w))
             .h_full()
             .flex_none()
@@ -2017,7 +2148,7 @@ impl Workspace {
             .border_l_1()
             .border_color(t.border);
         let Some(space) = self.active() else {
-            return col;
+            return col.into_any_element();
         };
         let space_id = space.id;
         let i_owner = space.my_role == Some(Role::Owner);
@@ -2145,7 +2276,14 @@ impl Workspace {
                 col = col.child(render_row(r, Status::Offline, cx));
             }
         }
-        col
+        // The handle sits outside the scrolling list so it spans the full height.
+        div()
+            .relative()
+            .h_full()
+            .flex_none()
+            .child(col)
+            .child(self.resize_handle(t, Edge::Members, cx))
+            .into_any_element()
     }
 
     /// Right-click menu on a member (SPEC §4.13, without voice controls yet).
@@ -2157,8 +2295,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let size = window.viewport_size();
-        let x = menu.pos.x.min(size.width - px(250.));
-        let y = menu.pos.y.min(size.height - px(240.));
+        let x = menu.pos.x.min(size.width - gpui::px(250.) * self.ui_scale);
+        let y = menu.pos.y.min(size.height - gpui::px(240.) * self.ui_scale);
         let is_me = Some(menu.member) == self.me;
         let (pct, muted_for_me) = self.mix_of(&menu.member);
         let item = |id: &'static str, icon_name: &'static str, label: &'static str, color: Rgba| {
@@ -2656,10 +2794,12 @@ impl Workspace {
                     .id("settings-content")
                     .relative()
                     .flex_1()
+                    .min_w(px(0.))
                     .h_full()
                     .overflow_y_scroll()
                     .child(
                         div()
+                            .w_full()
                             .max_w(px(900.))
                             .pt(px(28.))
                             .pr(px(64.))
@@ -2791,7 +2931,8 @@ impl Workspace {
                     .child(swatches),
             )
             .child(
-                div().child(
+                // A flex row keeps the button at its natural width.
+                div().flex().child(
                     button(
                         t,
                         "save-profile",
@@ -3046,13 +3187,16 @@ impl Workspace {
         let light = Theme::new(false, p.accent);
 
         let setting_row = |title: &'static str, desc: &'static str, control: AnyElement| {
+            // Wraps the control under the text when the window is narrow.
             div()
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .gap(px(16.))
                 .child(
                     div()
                         .flex_1()
+                        .min_w(px(240.))
                         .flex()
                         .flex_col()
                         .gap(px(2.))
@@ -3064,7 +3208,7 @@ impl Workspace {
                         )
                         .child(div().text_size(px(12.)).text_color(t.text3).child(desc)),
                 )
-                .child(control)
+                .child(div().flex_none().child(control))
         };
 
         let mut accents = div().flex().gap(px(8.));
@@ -3115,6 +3259,21 @@ impl Workspace {
                     this.set_prefs(np, w, cx);
                 })),
             );
+        let mut ui_size = segmented(t).child(
+            segment(t, "ui-auto", "Auto", p.ui_size == 0)
+                .on_click(cx.listener(|this, _, w, cx| this.set_ui_size(0, w, cx))),
+        );
+        for size in [100u16, 110, 125, 140, 160] {
+            ui_size = ui_size.child(
+                segment(
+                    t,
+                    SharedString::from(format!("ui-{size}")),
+                    &format!("{size}%"),
+                    p.ui_size == size,
+                )
+                .on_click(cx.listener(move |this, _, w, cx| this.set_ui_size(size, w, cx))),
+            );
+        }
         let avatars = segmented(t)
             .child(
                 segment(t, "avatars-initials", "Initials", !p.pattern_avatars).on_click(
@@ -3195,6 +3354,11 @@ impl Workspace {
                 accents.into_any_element(),
             ))
             .child(setting_row(
+                "Interface size",
+                "Scales text and controls. Auto picks a larger size on big displays. Shortcut: Ctrl/Cmd + and −.",
+                ui_size.into_any_element(),
+            ))
+            .child(setting_row(
                 "Message density",
                 "Spacing between message groups.",
                 density.into_any_element(),
@@ -3264,7 +3428,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.compute_layout(window);
+        self.compute_layout(window, cx);
         if std::mem::take(&mut self.clear_composer) {
             self.composer.update(cx, |i, cx| i.reset(window, cx));
         }
@@ -3294,7 +3458,24 @@ impl Render for Workspace {
         div()
             .key_context("Workspace")
             .track_focus(&self.focus)
-            .on_mouse_move(cx.listener(|this, _, _, _| this.mark_active()))
+            .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                this.mark_active();
+                if let Some(edge) = this.resizing {
+                    this.drag_edge(edge, f32::from(ev.position.x), window, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| {
+                    if this.resizing.take().is_some() {
+                        this.prefs.save(&this.profile);
+                    }
+                }),
+            )
+            .on_action(cx.listener(|this, _: &ZoomIn, w, cx| this.zoom(1, w, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, w, cx| this.zoom(-1, w, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, w, cx| this.set_ui_size(0, w, cx)))
+            .when(self.resizing.is_some(), |d| d.cursor_col_resize())
             .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, window, cx| {
                 this.mark_active();
                 let typing = this.composer.read(cx).is_focused(window)
@@ -3358,9 +3539,9 @@ fn download_url() -> &'static str {
 fn shadow(t: &Theme) -> gpui::BoxShadow {
     gpui::BoxShadow {
         color: t.shadow,
-        offset: gpui::point(px(0.), px(12.)),
-        blur_radius: px(32.),
-        spread_radius: px(0.),
+        offset: gpui::point(gpui::px(0.), gpui::px(12.)),
+        blur_radius: gpui::px(32.),
+        spread_radius: gpui::px(0.),
         inset: false,
     }
 }

@@ -214,10 +214,25 @@ fn main() {
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("ctrl-q", Quit, None),
                 KeyBinding::new("escape", Dismiss, Some("Workspace")),
+                KeyBinding::new("cmd-=", workspace::ZoomIn, Some("Workspace")),
+                KeyBinding::new("cmd-+", workspace::ZoomIn, Some("Workspace")),
+                KeyBinding::new("cmd--", workspace::ZoomOut, Some("Workspace")),
+                KeyBinding::new("cmd-0", workspace::ZoomReset, Some("Workspace")),
+                KeyBinding::new("ctrl-=", workspace::ZoomIn, Some("Workspace")),
+                KeyBinding::new("ctrl-+", workspace::ZoomIn, Some("Workspace")),
+                KeyBinding::new("ctrl--", workspace::ZoomOut, Some("Workspace")),
+                KeyBinding::new("ctrl-0", workspace::ZoomReset, Some("Workspace")),
             ]);
             cx.on_action(|_: &Quit, cx| cx.quit());
 
-            let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+            // About 80% of the screen, never smaller than the old 1280×800.
+            let screen = cx
+                .primary_display()
+                .map(|d| d.bounds().size)
+                .unwrap_or(size(px(1440.), px(900.)));
+            let w = (f32::from(screen.width) * 0.8).clamp(1100., 2400.);
+            let h = (f32::from(screen.height) * 0.8).clamp(700., 1500.);
+            let bounds = Bounds::centered(None, size(px(w), px(h)), cx);
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(bounds)),

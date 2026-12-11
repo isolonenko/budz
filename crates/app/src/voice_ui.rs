@@ -1,8 +1,9 @@
 //! Voice UI (SPEC §4.4–4.6, §5.2, §5.5 Audio): sidebar roster, voice bar,
 //! voice room screen and audio settings. A child module of `workspace`.
 
+use crate::theme::px;
 use budz_core::{EndpointId, RoomKind, SpaceId, VoiceState, service::Command};
-use gpui::{AnyElement, Context, FontWeight, Rgba, SharedString, Window, div, prelude::*, px};
+use gpui::{AnyElement, Context, FontWeight, Rgba, SharedString, Window, div, prelude::*};
 
 use super::{MemberMenu, SpaceState, ToastKind, Workspace};
 use crate::{
@@ -475,7 +476,7 @@ impl Workspace {
         let people = self.participants(space, &room_id);
 
         // Columns: auto-fill, min 230 wide, 12 gap, 16 padding.
-        let main_w = f32::from(window.viewport_size().width) - 61. - self.sidebar_w;
+        let main_w = self.design_width(window) - 61. - self.sidebar_w;
         let cols = (((main_w - 32. + 12.) / (230. + 12.)).floor() as usize).max(1);
         let mut grid = div().flex().flex_col().gap(px(12.));
         for row in people.chunks(cols) {

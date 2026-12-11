@@ -25,6 +25,11 @@ pub struct Prefs {
     pub va_threshold_db: f32,
     pub echo_cancellation: bool,
     pub noise_suppression: bool,
+    /// Interface size in percent; 0 = automatic (bigger on large displays).
+    pub ui_size: u16,
+    /// Dragged column widths in design px; 0 = automatic.
+    pub sidebar_w: u16,
+    pub members_w: u16,
 }
 
 impl Prefs {
@@ -63,6 +68,15 @@ impl Prefs {
                 .unwrap_or(-50.0),
             echo_cancellation: p.pref("echo_cancellation").as_deref() != Some("off"),
             noise_suppression: p.pref("noise_suppression").as_deref() != Some("off"),
+            ui_size: p.pref("ui_size").and_then(|v| v.parse().ok()).unwrap_or(0),
+            sidebar_w: p
+                .pref("sidebar_w")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
+            members_w: p
+                .pref("members_w")
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(0),
         }
     }
 
@@ -96,9 +110,17 @@ impl Prefs {
             ("sounds", if self.sounds { "on" } else { "off" }),
         ];
         let threshold = format!("{:.0}", self.va_threshold_db);
+        let (ui_size, sidebar_w, members_w) = (
+            self.ui_size.to_string(),
+            self.sidebar_w.to_string(),
+            self.members_w.to_string(),
+        );
         let pairs = pairs.into_iter().chain([
             ("input_mode", if self.push_to_talk { "ptt" } else { "va" }),
             ("va_threshold_db", threshold.as_str()),
+            ("ui_size", ui_size.as_str()),
+            ("sidebar_w", sidebar_w.as_str()),
+            ("members_w", members_w.as_str()),
             (
                 "echo_cancellation",
                 if self.echo_cancellation { "on" } else { "off" },

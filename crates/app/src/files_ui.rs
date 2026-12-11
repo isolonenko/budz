@@ -3,10 +3,11 @@
 
 use std::path::PathBuf;
 
+use crate::theme::px;
 use budz_core::{ChatMessage, FileKind, FileRef, SpaceId, service::Command};
 use gpui::{
     AnyElement, Context, FontWeight, ObjectFit, PathPromptOptions, SharedString, div, img,
-    prelude::*, px,
+    prelude::*,
 };
 
 use super::{ToastKind, Workspace};

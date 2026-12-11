@@ -3,8 +3,9 @@
 
 use std::time::Duration;
 
+use crate::theme::px;
 use budz_core::service::Command;
-use gpui::{AnyElement, ClipboardItem, Context, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, ClipboardItem, Context, FontWeight, div, prelude::*};
 
 use super::{ToastKind, Workspace, break_anywhere};
 use crate::{

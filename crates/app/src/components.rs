@@ -2,9 +2,10 @@
 
 use std::time::Duration;
 
+use crate::theme::px;
 use gpui::{
     Animation, AnimationExt, AnyElement, Div, ElementId, Rgba, SharedString, Stateful, Svg,
-    Transformation, div, img, percentage, prelude::*, px, svg,
+    Transformation, div, img, percentage, prelude::*, svg,
 };
 
 use crate::theme::{self, Theme};

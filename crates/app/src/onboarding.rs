@@ -1,9 +1,10 @@
 //! Onboarding (SPEC §5.3): name → create or join → name space / paste ticket.
 
+use crate::theme::px;
 use budz_core::SpaceTicket;
 use gpui::{
     Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, Subscription, Window, div,
-    prelude::*, px,
+    prelude::*,
 };
 
 use crate::{
