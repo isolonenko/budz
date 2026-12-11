@@ -37,6 +37,8 @@ use crate::{
 mod backup_ui;
 #[path = "files_ui.rs"]
 mod files_ui;
+#[path = "screen_ui.rs"]
+mod screen_ui;
 #[path = "shortcuts.rs"]
 mod shortcuts;
 #[path = "voice_ui.rs"]
@@ -217,6 +219,8 @@ pub struct Workspace {
     window_active: bool,
     /// Global push-to-talk / mute / deafen shortcuts.
     shortcuts: shortcuts::Shortcuts,
+    /// Screen sharing: ours, who's live, and the one we watch.
+    screen: screen_ui::ScreenState,
     /// The message the composer is answering.
     replying: Option<budz_core::Ulid>,
     /// Message whose quick-reaction picker is open.
@@ -455,6 +459,7 @@ impl Workspace {
             confirm_delete: None,
             replying: None,
             shortcuts: shortcuts::Shortcuts::new(),
+            screen: Default::default(),
             muted_rooms,
             window_active: true,
             picker_for: None,
@@ -1216,6 +1221,14 @@ impl Workspace {
                     }
                 }
             }
+            CoreEvent::ScreenShare {
+                space,
+                peer,
+                room,
+                on,
+            } => self.on_screen_share(space, peer, room, on, cx),
+            CoreEvent::ScreenFrame { peer, jpeg } => self.on_screen_frame(peer, jpeg, cx),
+            CoreEvent::ScreenEnded { peer, reason } => self.on_screen_ended(peer, reason, cx),
             CoreEvent::MessageEdited { space, id, text } => {
                 if self.active_space == Some(space)
                     && let Some(ix) = self.messages.iter().position(|m| m.id == id)
@@ -1277,6 +1290,9 @@ impl Workspace {
                 peer,
                 status,
             } => {
+                if status == budz_core::Status::Offline && self.screen.is_live(space, &peer) {
+                    self.on_screen_share(space, peer, String::new(), false, cx);
+                }
                 let active = self.active_space == Some(space);
                 let sounds = self.prefs.sounds;
                 if let Some(s) = self.space_mut(space) {
@@ -3827,6 +3843,7 @@ impl Focusable for Workspace {
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.compute_layout(window, cx);
+        self.drop_stale_frames(window);
         if std::mem::take(&mut self.clear_composer) {
             self.composer.update(cx, |i, cx| i.reset(window, cx));
         }

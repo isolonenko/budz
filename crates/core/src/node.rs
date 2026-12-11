@@ -95,6 +95,10 @@ struct Inner {
     rt: Mutex<HashMap<SpaceId, SpaceRt>>,
     /// Encrypted attachment blobs (`blobs/`) and decrypted copies for display (`files/`).
     files_dir: PathBuf,
+    /// Our ongoing screen share, if any.
+    screen: Mutex<Option<screen::Sharing>>,
+    /// The screen we're watching (the receiving task).
+    watching: Mutex<Option<tokio::task::AbortHandle>>,
     /// Always-on members keep a copy of every attachment (see [`Node::keep_files`]).
     keep_files: std::sync::atomic::AtomicBool,
     /// Wakes the keep-files loop when a new attachment arrives.
@@ -209,6 +213,8 @@ impl Node {
             status: Mutex::new(Status::Online),
             this: std::sync::OnceLock::new(),
             keep_files: std::sync::atomic::AtomicBool::new(false),
+            screen: Mutex::new(None),
+            watching: Mutex::new(None),
             new_files: tokio::sync::Notify::new(),
             voice: Mutex::new(None),
             voice_states: Mutex::new(HashMap::new()),
@@ -241,6 +247,13 @@ impl Node {
                 Gated {
                     inner: inner.clone(),
                     handler: BlobHandler(inner.clone()),
+                },
+            )
+            .accept(
+                budz_proto::SCREEN_ALPN,
+                Gated {
+                    inner: inner.clone(),
+                    handler: screen::ScreenHandler(inner.clone()),
                 },
             )
             .accept(
@@ -690,6 +703,7 @@ async fn heartbeat(inner: std::sync::Weak<Inner>) {
         let Some(inner) = inner.upgrade() else { return };
         if n.is_multiple_of(ANNOUNCE_EVERY) {
             inner.announce_all().await;
+            inner.reannounce_screen().await;
         }
         n = n.wrapping_add(1);
         let expired: Vec<(SpaceId, EndpointId)> = {
@@ -1109,6 +1123,15 @@ impl Inner {
                             space: topic,
                             room,
                             peer: author,
+                        })
+                        .await;
+                    }
+                    Signal::Screen { room, on } => {
+                        self.emit(CoreEvent::ScreenShare {
+                            space: topic,
+                            peer: author,
+                            room,
+                            on,
                         })
                         .await;
                     }
@@ -1949,6 +1972,9 @@ fn accept_err(e: impl std::fmt::Display) -> AcceptError {
 }
 
 /// Refuses connections from anyone who isn't an active member of a space we're in.
+#[path = "screen.rs"]
+mod screen;
+
 struct Gated<H> {
     inner: Arc<Inner>,
     handler: H,
@@ -3064,6 +3090,44 @@ mod tests {
             unreachable!()
         };
         message.id
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn screen_sharing_streams_frames_to_members() {
+        let (alice, _a) = node("alice").await;
+        let (bob, mut bob_rx) = node("bob").await;
+        let space = alice.create_space("s").await.unwrap();
+        let topic = space.id();
+        bob.join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        wait_for(&mut bob_rx, |e| matches!(e, CoreEvent::PeerUp { .. })).await;
+
+        alice.start_screen(topic, "lounge").await.unwrap();
+        wait_for(&mut bob_rx, |e| {
+            matches!(e, CoreEvent::ScreenShare { on: true, .. })
+        })
+        .await;
+        alice.screen_frame(b"frame-1".to_vec());
+        bob.watch_screen(topic, alice.id());
+        wait_for(
+            &mut bob_rx,
+            |e| matches!(e, CoreEvent::ScreenFrame { jpeg, .. } if jpeg == b"frame-1"),
+        )
+        .await;
+        alice.screen_frame(b"frame-2".to_vec());
+        wait_for(
+            &mut bob_rx,
+            |e| matches!(e, CoreEvent::ScreenFrame { jpeg, .. } if jpeg == b"frame-2"),
+        )
+        .await;
+
+        alice.stop_screen().await;
+        wait_for(&mut bob_rx, |e| matches!(e, CoreEvent::ScreenEnded { .. })).await;
+        wait_for(&mut bob_rx, |e| {
+            matches!(e, CoreEvent::ScreenShare { on: false, .. })
+        })
+        .await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -72,6 +72,7 @@ impl Workspace {
         if self.voice.take().is_none() {
             return;
         }
+        self.end_screen();
         self.svc.send(Command::LeaveVoice);
         self.voice_screen = false;
         self.speaking.clear();
@@ -550,10 +551,22 @@ impl Workspace {
                                 .child(self.net_string(space, &room_id)),
                         ),
                 )
+                .when_some(self.render_screen_stage(t, cx), |d, stage| {
+                    d.child(
+                        div()
+                            .flex_1()
+                            .min_h(px(0.))
+                            .flex()
+                            .p(px(16.))
+                            .pb(px(0.))
+                            .child(stage),
+                    )
+                })
                 .child(
                     div()
                         .id("tiles")
-                        .flex_1()
+                        .when(self.screen.watching.is_none(), |d| d.flex_1())
+                        .when(self.screen.watching.is_some(), |d| d.max_h(px(230.)))
                         .overflow_y_scroll()
                         .p(px(16.))
                         .child(grid),
@@ -612,6 +625,17 @@ impl Workspace {
                                         },
                                     )),
                                 )
+                                .child({
+                                    let sharing = self.screen.is_sharing();
+                                    dock_btn(
+                                        "dock-screen",
+                                        if sharing { "monitor-off" } else { "monitor-up" },
+                                        sharing,
+                                    )
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_screen_share(cx)),
+                                    )
+                                })
                                 .child(self.ptt_strip(t, false))
                                 .child(div().mx(px(4.)).w(px(1.)).h(px(24.)).bg(t.border))
                                 .child(
@@ -693,6 +717,43 @@ impl Workspace {
             .items_center()
             .justify_center()
             .child(avatar(t, &p.name, o))
+            .when(
+                if p.me {
+                    self.screen.is_sharing()
+                } else {
+                    self.screen.is_live(space, &p.id)
+                },
+                |d| {
+                    let peer = p.id;
+                    let me = p.me;
+                    let watching = self.screen.watching == Some(peer);
+                    d.child(
+                        div()
+                            .id(SharedString::from(format!("live-{}", p.id)))
+                            .absolute()
+                            .top(px(10.))
+                            .left(px(10.))
+                            .flex()
+                            .items_center()
+                            .gap(px(6.))
+                            .cursor_pointer()
+                            .child(super::screen_ui::live_badge(t))
+                            .when(!me, |d| {
+                                d.child(
+                                    div()
+                                        .text_size(px(11.))
+                                        .text_color(t.text2)
+                                        .child(if watching { "Watching" } else { "Watch" }),
+                                )
+                            })
+                            .when(!me, |d| {
+                                d.on_click(
+                                    cx.listener(move |this, _, _, cx| this.watch(space, peer, cx)),
+                                )
+                            }),
+                    )
+                },
+            )
             .child(
                 div()
                     .absolute()

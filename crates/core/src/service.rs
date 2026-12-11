@@ -66,6 +66,18 @@ pub enum Command {
         space: SpaceId,
         id: ulid::Ulid,
     },
+    StartScreen {
+        space: SpaceId,
+        room: String,
+    },
+    StopScreen,
+    /// Newest captured frame (JPEG) while sharing.
+    ScreenFrame(Vec<u8>),
+    WatchScreen {
+        space: SpaceId,
+        peer: crate::EndpointId,
+    },
+    StopWatching,
     /// Change our display name and avatar hue in every space.
     SetProfile {
         name: String,
@@ -329,6 +341,11 @@ async fn handle(
         Command::DeleteMessage { space: id, id: msg } => {
             space(node, id)?.delete_message(msg).await?;
         }
+        Command::StartScreen { space, room } => node.start_screen(space, &room).await?,
+        Command::StopScreen => node.stop_screen().await,
+        Command::ScreenFrame(jpeg) => node.screen_frame(jpeg),
+        Command::WatchScreen { space, peer } => node.watch_screen(space, peer),
+        Command::StopWatching => node.stop_watching(),
         Command::SetProfile { name, hue } => node.set_profile(&name, hue).await?,
         Command::ShareRelays { space: id, relays } => {
             space(node, id)?.share_relays(&relays).await?;

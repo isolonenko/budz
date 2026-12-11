@@ -132,6 +132,23 @@ pub enum CoreEvent {
         id: Ulid,
         text: String,
     },
+    /// A member started (`on`) or stopped sharing their screen.
+    ScreenShare {
+        space: SpaceId,
+        peer: EndpointId,
+        room: String,
+        on: bool,
+    },
+    /// A frame (JPEG) from the screen we're watching.
+    ScreenFrame {
+        peer: EndpointId,
+        jpeg: Vec<u8>,
+    },
+    /// The screen we were watching ended or couldn't be reached.
+    ScreenEnded {
+        peer: EndpointId,
+        reason: Option<String>,
+    },
     /// Someone added or removed a reaction on a message.
     ReactionsChanged {
         space: SpaceId,

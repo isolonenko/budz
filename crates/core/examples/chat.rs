@@ -139,6 +139,19 @@ async fn main() -> anyhow::Result<()> {
                         }
                     }
                     Some(_) if text == "/leave" => svc.send(Command::LeaveVoice),
+                    Some((space, _)) if text.starts_with("/screen ") && voice_room.is_some() => {
+                        // Test helper: "share" a JPEG file as the screen, 5 frames/s.
+                        let jpeg = std::fs::read(text["/screen ".len()..].trim())?;
+                        svc.send(Command::StartScreen {
+                            space: *space,
+                            room: voice_room.clone().unwrap(),
+                        });
+                        let svc = svc.clone();
+                        std::thread::spawn(move || loop {
+                            svc.send(Command::ScreenFrame(jpeg.clone()));
+                            std::thread::sleep(std::time::Duration::from_millis(200));
+                        });
+                    }
                     Some((space, room)) if text.starts_with("/reply ") && last_msg.is_some() => {
                         svc.send(Command::Reply {
                             space: *space,
@@ -217,6 +230,15 @@ fn print_core(
         CoreEvent::SpaceRelays { relays, .. } => println!("> space relays: {relays:?}"),
         CoreEvent::MessageEdited { text, .. } => println!("> (edited) {text}"),
         CoreEvent::MessageDeleted { .. } => println!("> a message was deleted"),
+        CoreEvent::ScreenShare { peer, on, .. } => {
+            println!(
+                "> {} {} sharing their screen",
+                peer.fmt_short(),
+                if on { "started" } else { "stopped" }
+            )
+        }
+        CoreEvent::ScreenFrame { .. } => {}
+        CoreEvent::ScreenEnded { .. } => println!("> screen share ended"),
         CoreEvent::ReactionsChanged { reactions, .. } => {
             let r: Vec<String> = reactions
                 .iter()

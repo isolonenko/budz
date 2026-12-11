@@ -19,4 +19,6 @@ rust-embed = { version = "8", features = ["include-exclude"] }
 rodio = { version = "0.23", default-features = false, features = ["playback", "mp3"] }
 notify-rust = "4.19"
 global-hotkey = "0.11"
+xcap = "0.10"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }

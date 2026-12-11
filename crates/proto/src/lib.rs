@@ -19,6 +19,8 @@ pub const JOIN_ALPN: &[u8] = b"budz/join/1";
 pub const BLOB_ALPN: &[u8] = b"budz/blob/1";
 /// ALPN for voice: a [`VoiceHello`] on a stream, then Opus in QUIC datagrams.
 pub const VOICE_ALPN: &[u8] = b"budz/voice/1";
+/// ALPN for watching a member's screen: a [`ScreenHello`], then length-prefixed JPEG frames.
+pub const SCREEN_ALPN: &[u8] = b"budz/screen/1";
 
 /// A message broadcast on a space's gossip topic.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,7 +36,14 @@ pub enum Payload {
 /// Short-lived hints between members.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Signal {
-    Typing { room: String },
+    Typing {
+        room: String,
+    },
+    /// Screen sharing started or stopped (repeated while sharing for late joiners).
+    Screen {
+        room: String,
+        on: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +184,12 @@ pub struct VoiceState {
     pub deafened: bool,
 }
 
+/// First message on a screen-watching connection.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScreenHello {
+    pub topic: [u8; 32],
+}
+
 /// First message on a voice connection.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoiceHello {
@@ -275,6 +290,7 @@ pub trait Wire: Serialize + for<'de> Deserialize<'de> {
 
 impl Wire for Payload {}
 impl Wire for Content {}
+impl Wire for ScreenHello {}
 impl Wire for PresenceInfo {}
 impl Wire for Signal {}
 impl Wire for VoiceHello {}
