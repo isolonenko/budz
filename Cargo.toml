@@ -1,0 +1,23 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+edition = "2024"
+license = "MIT"
+
+[workspace.dependencies]
+iroh = "=1.7.0"
+iroh-gossip = "=0.103.0"
+iroh-relay = { version = "=1.7.0", features = ["server"] }
+tokio = { version = "1.54", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+postcard = { version = "1.2", features = ["use-std"] }
+anyhow = "1"
+clap = { version = "4.6", features = ["derive", "env"] }
+ulid = { version = "3", features = ["serde"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+futures-lite = "2"
+rand = "0.9"
+data-encoding = "2"

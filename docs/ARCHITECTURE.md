@@ -1,0 +1,77 @@
+# Architecture
+
+Private voice + text chat for a small group of friends. Desktop only. No accounts, no central server that can read or block it.
+
+## Principles
+
+- **Peer-to-peer first.** Peers connect directly over iroh (QUIC + NAT hole punching). Relays are fallback transport only and see ciphertext.
+- **Only our relays.** n0's public relays and discovery are never used. Tickets carry the relay list.
+- **UI-agnostic core.** All networking and state lives in `budz-core`. The GPUI app is a thin shell.
+- **One static binary to self-host.** `budz-relay` + `install.sh`, no Docker.
+
+## Crates
+
+| Crate | Role | Status |
+|---|---|---|
+| `proto` | Wire types (`Payload`, `Signed`), postcard encoding, `WIRE_VERSION` | M0 |
+| `core` | Identity, node, spaces, gossip, tickets; later membership, crypto, storage | M0 |
+| `relay` | iroh-relay server; later TLS/ACME, member allowlist, always-on member, SFU | M0 (dev HTTP only) |
+| `voice` | cpal → webrtc-audio-processing (AEC/NS/AGC) → Opus → QUIC datagrams → jitter buffer | M3 |
+| `app` | GPUI desktop client (+ gpui-component) | M1 |
+
+## Data model
+
+| Concept | Primitive | Notes |
+|---|---|---|
+| User | ed25519 keypair = iroh `EndpointId` | Name/avatar announced in the space |
+| Space | gossip topic (M0) → persistent synced store (M1) | See "Storage" below |
+| Invite | `SpaceTicket` (`budz1…`) | topic + entry peers + relays; M1.5 adds invite secret |
+| Room | `rooms/{id}` entry | `text` \| `voice` |
+| Message | `msg/{room}/{ulid}` entry | unique keys, no LWW conflicts |
+| Attachment | iroh-blobs hash | encrypted before hashing |
+| Presence / typing / voice roster | gossip | ephemeral, never stored |
+
+### Storage (decision pending, M1)
+
+iroh-docs fits (synced KV, offline catch-up) but lags the rest of iroh: 0.101 pins older iroh-gossip/blobs than we use. Hide it behind a `SpaceStore` trait. Fallback: per-author signed append-only logs over gossip + blobs, persisted locally in redb.
+
+## Voice
+
+- Full mesh of direct iroh connections, ALPN `budz/voice/1`, Opus 20 ms frames as QUIC datagrams. Frame header carries a speaking flag.
+- Mesh is fine up to ~6 people. Beyond that, SFU mode in `relay` forwards datagrams without decoding.
+- Echo cancellation is mandatory (cpal gives raw audio).
+
+## GPUI ↔ core boundary
+
+GPUI has its own executor; iroh needs tokio. Core runs on a dedicated tokio thread.
+
+```
+GPUI main thread                         tokio thread (core)
+ AppState entity  ◄── cx.spawn loop ◄──  CoreEvent channel
+ views ─ action ──► Command channel ───► core
+```
+
+Views: `SpaceRail` | `RoomList` + voice roster | `ChatView` | `VoicePanel` | `Settings`.
+
+## Blocking resistance
+
+- Traffic is direct UDP/QUIC or HTTPS:443 to our relay.
+- Tickets list 2+ relays. A blocked relay is replaced by running `install.sh` on a new VPS; the new list propagates through the space.
+- Relay access restricted to member keys (iroh-relay `AccessControl`).
+
+## Milestones
+
+- [x] **M0** — two CLI peers chat through a self-hosted relay (`cargo run -p budz-core --example chat`)
+- [ ] **M1** — GPUI text chat: spaces, rooms, invites, persistent history
+- [ ] **M1.5** — identity in keychain, signed member list, invite redemption, content encryption (see SECURITY.md)
+- [ ] **M2** — presence, typing, join/leave sounds
+- [ ] **M3** — 1:1 voice with AEC, mute/deafen, push-to-talk
+- [ ] **M4** — mesh voice ≤6, speaking indicator, per-user volume
+- [ ] **M5** — attachments, relay TLS + `install.sh`, relay rotation, always-on member
+- [ ] **M6** — SFU mode, Telegram notification bot
+
+## Risks
+
+- iroh-docs maintenance (see Storage).
+- API churn in iroh and GPUI: versions are pinned exactly in `Cargo.toml`.
+- Voice is ~half the total effort; text ships first.
