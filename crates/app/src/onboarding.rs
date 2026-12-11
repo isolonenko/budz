@@ -600,6 +600,7 @@ impl Onboarding {
                             .border_color(border.unwrap_or(t.border_strong))
                             .font_family("JetBrains Mono")
                             .text_size(px(12.))
+                            .overflow_hidden()
                             .child(self.ticket_input.clone()),
                     )
                     .children(status.map(|(i, c, text)| {

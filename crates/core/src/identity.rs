@@ -71,6 +71,9 @@ impl Identity {
     }
 }
 
+/// The relay run for GameBudz users. Removable in Settings › Relays.
+pub const DEFAULT_RELAY: &str = "https://relay.budz.win";
+
 /// Per-device app data: identity key, display name, configured relays.
 ///
 /// Lives in the OS data dir (e.g. `~/Library/Application Support/dev.budz.budz`),
@@ -225,9 +228,12 @@ impl Profile {
         Ok(std::fs::write(self.dir.join("relays.txt"), text)?)
     }
 
-    /// Relays from `relays.txt` (one URL per line) and `BUDZ_RELAYS` (space-separated).
+    /// Relays from `relays.txt` (one URL per line; [`DEFAULT_RELAY`] if the file
+    /// doesn't exist yet) plus `BUDZ_RELAYS` (space-separated).
     pub fn relays(&self) -> Vec<iroh::RelayUrl> {
-        let file = std::fs::read_to_string(self.dir.join("relays.txt")).unwrap_or_default();
+        // Until the user edits the list (creating relays.txt), use the hosted relay.
+        let file = std::fs::read_to_string(self.dir.join("relays.txt"))
+            .unwrap_or_else(|_| format!("{DEFAULT_RELAY}\n"));
         let env = std::env::var("BUDZ_RELAYS").unwrap_or_default();
         file.split_whitespace()
             .chain(env.split_whitespace())
