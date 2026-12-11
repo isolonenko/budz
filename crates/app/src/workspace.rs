@@ -39,12 +39,17 @@ mod backup_ui;
 mod files_ui;
 #[path = "screen_ui.rs"]
 mod screen_ui;
+#[path = "search_ui.rs"]
+mod search_ui;
 #[path = "shortcuts.rs"]
 mod shortcuts;
 #[path = "voice_ui.rs"]
 mod voice_ui;
 
-actions!(workspace, [Dismiss, ZoomIn, ZoomOut, ZoomReset]);
+actions!(
+    workspace,
+    [Dismiss, ZoomIn, ZoomOut, ZoomReset, FindMessages]
+);
 
 /// Interface sizes offered in Settings and stepped through with Cmd/Ctrl +/−.
 const UI_SIZES: [u16; 7] = [90, 100, 110, 125, 140, 160, 180];
@@ -223,6 +228,8 @@ pub struct Workspace {
     window_active: bool,
     /// Global push-to-talk / mute / deafen shortcuts.
     shortcuts: shortcuts::Shortcuts,
+    search: search_ui::SearchState,
+    search_input: Entity<TextInput>,
     /// Screen sharing: ours, who's live, and the one we watch.
     screen: screen_ui::ScreenState,
     /// The message the composer is answering.
@@ -268,6 +275,7 @@ impl Workspace {
         let composer = cx.new(|cx| TextInput::new("Message", cx));
         let relay_input = cx.new(|cx| TextInput::new("https://relay.example.com", cx));
         let name_input = cx.new(|cx| TextInput::new("Your name", cx));
+        let search_input = search_ui::new_input(cx);
         name_input.update(cx, |i, cx| i.set_text(&my_name, window, cx));
         let subs = vec![
             cx.subscribe_in(
@@ -326,6 +334,9 @@ impl Workspace {
             }),
             cx.subscribe(&relay_input, |_, _, _: &Changed, cx| cx.notify()),
             cx.subscribe(&name_input, |_, _, _: &Changed, cx| cx.notify()),
+            cx.subscribe(&search_input, |this: &mut Self, _, _: &Changed, cx| {
+                this.run_search(cx)
+            }),
             cx.observe_window_activation(window, |this: &mut Self, window, _| {
                 this.window_active = window.is_window_active();
             }),
@@ -464,6 +475,8 @@ impl Workspace {
             replying: None,
             shortcuts: shortcuts::Shortcuts::new(),
             screen: Default::default(),
+            search: Default::default(),
+            search_input,
             muted_rooms,
             window_active: true,
             pending_dm: false,
@@ -1001,6 +1014,8 @@ impl Workspace {
     fn dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if self.picker_for.take().is_some() {
             cx.notify();
+        } else if self.search.open {
+            self.close_search(cx);
         } else if self.editing.is_some() {
             self.cancel_edit(window, cx);
         } else if self.replying.take().is_some() {
@@ -1184,6 +1199,10 @@ impl Workspace {
                     self.toast(ToastKind::Ok, format!("Joined {label}"), cx);
                 }
             }
+            ServiceEvent::SearchResults { query, results } => {
+                self.on_search_results(query, results, cx)
+            }
+            ServiceEvent::JumpTo { space, room, id } => self.on_jump(space, room, id, cx),
             ServiceEvent::DmReady { space } => {
                 self.overlay = Overlay::None;
                 self.voice_screen = false;
@@ -2129,6 +2148,26 @@ impl Workspace {
             .child(
                 icon_button(
                     t,
+                    "search-toggle",
+                    "search",
+                    30.,
+                    if self.search.open {
+                        IconState::Toggled
+                    } else {
+                        IconState::Normal
+                    },
+                )
+                .on_click(cx.listener(|this, _, w, cx| {
+                    if this.search.open {
+                        this.close_search(cx)
+                    } else {
+                        this.open_search(w, cx)
+                    }
+                })),
+            )
+            .child(
+                icon_button(
+                    t,
                     "members-toggle",
                     "users",
                     30.,
@@ -2336,7 +2375,12 @@ impl Workspace {
             .flex()
             .bg(t.bg2)
             .child(chat)
-            .when(show_members, |d| d.child(self.render_members(t, cx)))
+            .when(self.search.open, |d| {
+                d.child(self.render_search(t, window, cx))
+            })
+            .when(show_members && !self.search.open, |d| {
+                d.child(self.render_members(t, cx))
+            })
             .into_any_element()
     }
 
@@ -2445,9 +2489,14 @@ impl Workspace {
             .children(reactions);
         let actions = self.render_message_actions(&t, msg, ix, cx);
         let time = format_time(msg.id.timestamp_ms());
+        let flash = self.search.highlight == Some(msg.id);
         let (soft_hover, row_bg) = (
             t.bg_hover_soft,
-            if mention { Some(t.accent_soft) } else { None },
+            if mention || flash {
+                Some(t.accent_soft)
+            } else {
+                None
+            },
         );
 
         let (pt, pb) = match (continuation, compact, ix == 0 || new_day) {
@@ -3964,6 +4013,7 @@ impl Render for Workspace {
                     }
                 }),
             )
+            .on_action(cx.listener(|this, _: &FindMessages, w, cx| this.open_search(w, cx)))
             .on_action(cx.listener(|this, _: &ZoomIn, w, cx| this.zoom(1, w, cx)))
             .on_action(cx.listener(|this, _: &ZoomOut, w, cx| this.zoom(-1, w, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, w, cx| this.set_ui_size(0, w, cx)))

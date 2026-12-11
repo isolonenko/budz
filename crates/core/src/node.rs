@@ -3242,6 +3242,47 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn search_finds_current_text_and_jumps_back() {
+        let (alice, _a) = node("alice").await;
+        let space = alice.create_space("s").await.unwrap();
+        let topic = space.id();
+        let room = general(&alice, topic);
+        space
+            .send_chat(&room, "meet at 9pm for ranked")
+            .await
+            .unwrap();
+        space.send_chat(&room, "100% sure").await.unwrap();
+        for i in 0..30 {
+            space
+                .send_chat(&room, &format!("filler {i}"))
+                .await
+                .unwrap();
+        }
+        let hits = alice.search(Some(topic), "RANKED", 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        let (_, hit) = &hits[0];
+        // LIKE wildcards in the query are literal.
+        assert_eq!(alice.search(None, "100%", 10).unwrap().len(), 1);
+        assert!(alice.search(None, "0_", 10).unwrap().is_empty());
+
+        // Edited text is what's searched; deleted messages vanish.
+        space
+            .edit_message(hit.id, "meet at 10pm for ranked")
+            .await
+            .unwrap();
+        assert!(alice.search(None, "9pm", 10).unwrap().is_empty());
+        assert_eq!(alice.search(None, "10pm", 10).unwrap().len(), 1);
+
+        // Jumping loads history far enough back to include the hit.
+        let around = alice.history_around(topic, &room, hit.id, 5).unwrap();
+        assert!(around.iter().any(|m| m.id == hit.id));
+        assert!(around.len() >= 32);
+
+        space.delete_message(hit.id).await.unwrap();
+        assert!(alice.search(None, "ranked", 10).unwrap().is_empty());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn direct_messages_are_private_two_person_spaces() {
         let (alice, _a) = node("alice").await;
         let (bob, mut bob_rx) = node("bob").await;

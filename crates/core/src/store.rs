@@ -349,6 +349,59 @@ impl Store {
         row.map(|(a, k)| Ok((key_from(&a)?, k))).transpose()
     }
 
+    /// Messages whose current text contains `query` (case-insensitive), newest
+    /// first, in one space or all. Returns (space, id, room, author).
+    pub fn search(
+        &self,
+        topic: Option<TopicId>,
+        query: &str,
+        limit: usize,
+    ) -> anyhow::Result<Vec<(TopicId, Ulid, String, EndpointId)>> {
+        let escaped = query
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let pattern = format!("%{escaped}%");
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT e.topic, e.id, e.room, e.author FROM events e
+             WHERE e.kind = 'chat' AND (?1 IS NULL OR e.topic = ?1)
+               AND COALESCE((SELECT x.text FROM events x
+                      WHERE x.topic = e.topic AND x.kind = 'edit' AND x.target = e.id
+                        AND x.author = e.author ORDER BY x.id DESC LIMIT 1), e.text)
+                   LIKE ?2 ESCAPE '\\'
+               AND NOT EXISTS (SELECT 1 FROM events d
+                      WHERE d.topic = e.topic AND d.kind = 'delete' AND d.target = e.id
+                        AND (d.author = e.author OR d.text = 'admin'))
+             ORDER BY e.id DESC LIMIT ?3",
+        )?;
+        let topic = topic.map(|t| t.as_bytes().to_vec());
+        let rows = stmt.query_map(params![topic, pattern, limit as i64], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (t, id, room, author) = row?;
+            out.push((topic_from(&t)?, ulid_from(&id)?, room, key_from(&author)?));
+        }
+        Ok(out)
+    }
+
+    /// How many chat messages in a room are at or after `id`.
+    pub fn count_since(&self, topic: TopicId, room: &str, id: Ulid) -> anyhow::Result<usize> {
+        let n: i64 = self.conn().query_row(
+            "SELECT COUNT(*) FROM events WHERE topic = ?1 AND room = ?2 AND kind = 'chat' AND id >= ?3",
+            params![topic.as_bytes(), room, id.to_bytes()],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
     /// Active reactions on a message, grouped by emoji in order of first use.
     pub fn reactions(&self, topic: TopicId, target: Ulid) -> anyhow::Result<Vec<Reaction>> {
         let conn = self.conn();

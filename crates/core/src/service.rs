@@ -66,6 +66,17 @@ pub enum Command {
         space: SpaceId,
         id: ulid::Ulid,
     },
+    /// Search message text in one space (or all).
+    Search {
+        space: Option<SpaceId>,
+        query: String,
+    },
+    /// Load a room's history far enough back to show message `id`.
+    Jump {
+        space: SpaceId,
+        room: String,
+        id: ulid::Ulid,
+    },
     /// Open (or reuse) a direct-message space with a member of `via`.
     StartDm {
         via: SpaceId,
@@ -158,6 +169,16 @@ pub enum ServiceEvent {
         spaces: Vec<SpaceSnapshot>,
     },
     SpaceAdded(SpaceSnapshot),
+    SearchResults {
+        query: String,
+        results: Vec<(SpaceId, ChatMessage)>,
+    },
+    /// History loaded for a jump; scroll to `id`.
+    JumpTo {
+        space: SpaceId,
+        room: String,
+        id: ulid::Ulid,
+    },
     /// The DM space we asked for is ready (new or existing): show it.
     DmReady {
         space: SpaceId,
@@ -362,6 +383,22 @@ async fn handle(
         }
         Command::DeleteMessage { space: id, id: msg } => {
             space(node, id)?.delete_message(msg).await?;
+        }
+        Command::Search { space, query } => {
+            let results = node.search(space, &query, 50)?;
+            let _ = out.send(ServiceEvent::SearchResults { query, results });
+        }
+        Command::Jump { space, room, id } => {
+            let messages = node
+                .history_around(space, &room, id, 20)?
+                .into_iter()
+                .collect();
+            let _ = out.send(ServiceEvent::History {
+                space,
+                room: room.clone(),
+                messages,
+            });
+            let _ = out.send(ServiceEvent::JumpTo { space, room, id });
         }
         Command::StartDm { via, peer } => {
             let known = node.spaces()?.iter().any(|s| s.dm == Some(peer));

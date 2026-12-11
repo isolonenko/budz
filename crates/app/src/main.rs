@@ -219,6 +219,8 @@ fn main() {
                 KeyBinding::new("cmd-q", Quit, None),
                 KeyBinding::new("ctrl-q", Quit, None),
                 KeyBinding::new("escape", Dismiss, Some("Workspace")),
+                KeyBinding::new("cmd-f", workspace::FindMessages, Some("Workspace")),
+                KeyBinding::new("ctrl-f", workspace::FindMessages, Some("Workspace")),
                 KeyBinding::new("cmd-=", workspace::ZoomIn, Some("Workspace")),
                 KeyBinding::new("cmd-+", workspace::ZoomIn, Some("Workspace")),
                 KeyBinding::new("cmd--", workspace::ZoomOut, Some("Workspace")),

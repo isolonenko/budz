@@ -102,6 +102,12 @@ async fn main() -> anyhow::Result<()> {
                     ServiceEvent::Ticket { ticket, .. } => println!("> invite: {ticket}"),
                     ServiceEvent::Backup { spaces, .. } => println!("> backup created ({spaces} spaces)"),
                     ServiceEvent::DmReady { .. } => println!("> DM ready"),
+                    ServiceEvent::SearchResults { results, .. } => {
+                        for (_, m) in results {
+                            println!("[found] {}", m.text);
+                        }
+                    }
+                    ServiceEvent::JumpTo { .. } => {}
                     ServiceEvent::FileReady { path, .. } => println!("> file ready: {}", path.display()),
                     ServiceEvent::FileFailed { error, .. } => println!("> file failed: {error}"),
                     ServiceEvent::History { messages, .. } => {
