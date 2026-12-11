@@ -475,7 +475,7 @@ impl Workspace {
         let people = self.participants(space, &room_id);
 
         // Columns: auto-fill, min 230 wide, 12 gap, 16 padding.
-        let main_w = f32::from(window.viewport_size().width) - 61. - 241.;
+        let main_w = f32::from(window.viewport_size().width) - 61. - self.sidebar_w;
         let cols = (((main_w - 32. + 12.) / (230. + 12.)).floor() as usize).max(1);
         let mut grid = div().flex().flex_col().gap(px(12.));
         for row in people.chunks(cols) {

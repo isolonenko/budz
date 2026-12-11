@@ -186,6 +186,12 @@ pub struct Workspace {
     /// Set after attaching so the caption text is cleared on the next frame.
     clear_composer: bool,
     backup_revealed: bool,
+    /// Result of the last update check, shown in Settings.
+    update_status: Option<String>,
+    /// Column widths for the current window size (set at the start of render).
+    sidebar_w: f32,
+    members_w: f32,
+    chat_w: f32,
     /// A newer, signature-verified release.
     update: Option<budz_core::update::Manifest>,
     focus: FocusHandle,
@@ -283,30 +289,15 @@ impl Workspace {
         })
         .detach();
 
-        // Update check: at startup, then every 6 hours. Silent on failure.
+        // Update check: at startup, then hourly. Settings can also trigger one.
         if std::env::var_os("BUDZ_NO_UPDATE_CHECK").is_none() {
             cx.spawn(async move |this, cx| {
                 loop {
-                    let result = cx
-                        .background_executor()
-                        .spawn(async { budz_core::update::check(env!("CARGO_PKG_VERSION")) })
-                        .await;
-                    match result {
-                        Ok(found) => {
-                            if this
-                                .update(cx, |this, cx| {
-                                    this.update = found;
-                                    cx.notify();
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                        Err(e) => eprintln!("budz: update check: {e:#}"),
+                    if this.update(cx, |this, cx| this.check_updates(cx)).is_err() {
+                        break;
                     }
                     cx.background_executor()
-                        .timer(Duration::from_secs(6 * 3600))
+                        .timer(Duration::from_secs(3600))
                         .await;
                 }
             })
@@ -373,6 +364,10 @@ impl Workspace {
             input_db: -90.,
             ptt_down: false,
             update: None,
+            update_status: None,
+            sidebar_w: 241.,
+            members_w: 225.,
+            chat_w: 700.,
             peer_mix,
             backup_text: None,
             files: HashMap::new(),
@@ -549,6 +544,41 @@ impl Workspace {
             })
             .detach();
         }
+    }
+
+    fn check_updates(&mut self, cx: &mut Context<Self>) {
+        self.update_status = Some("Checking for updates…".into());
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async { budz_core::update::check(env!("CARGO_PKG_VERSION")) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(found) => {
+                        this.update_status = Some(match &found {
+                            Some(m) => format!("{} is available", m.version),
+                            None => "You're up to date".into(),
+                        });
+                        this.update = found;
+                    }
+                    Err(e) => this.update_status = Some(format!("Update check failed: {e:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Fluid columns: rail fixed, sidebar and members scale with the window
+    /// (within limits), chat takes the rest. Members hide on narrow windows.
+    fn compute_layout(&mut self, window: &Window) {
+        let vw = f32::from(window.viewport_size().width);
+        self.sidebar_w = (vw * 0.19).clamp(232., 320.);
+        self.members_w = (vw * 0.17).clamp(220., 300.);
+        let members = self.prefs.members_open && vw >= MEMBERS_MIN_WIDTH;
+        self.chat_w = vw - 61. - self.sidebar_w - if members { self.members_w } else { 0. };
     }
 
     fn mark_active(&mut self) {
@@ -1226,7 +1256,7 @@ impl Workspace {
 
     fn render_sidebar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = div()
-            .w(px(241.))
+            .w(px(self.sidebar_w))
             .h_full()
             .flex_none()
             .flex()
@@ -1896,7 +1926,7 @@ impl Workspace {
     fn render_members(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let mut col = div()
             .id("members")
-            .w(px(225.))
+            .w(px(self.members_w))
             .h_full()
             .flex_none()
             .overflow_y_scroll()
@@ -2486,14 +2516,31 @@ impl Workspace {
                     .text_size(px(10.))
                     .line_height(px(16.))
                     .text_color(t.text3)
-                    .child(match &self.update {
-                        Some(m) => format!(
-                            "GameBudz {} · {} available",
-                            env!("CARGO_PKG_VERSION"),
-                            m.version
-                        ),
-                        None => format!("GameBudz {}", env!("CARGO_PKG_VERSION")),
+                    .child(format!("GameBudz {}", env!("CARGO_PKG_VERSION")))
+                    .child({
+                        let hover = t.text;
+                        div()
+                            .id("check-updates")
+                            .text_color(if self.update.is_some() {
+                                t.accent_text
+                            } else {
+                                t.text2
+                            })
+                            .cursor_pointer()
+                            .hover(move |s| s.text_color(hover))
+                            .child(match &self.update {
+                                Some(m) => format!("Get {} →", m.version),
+                                None => "Check for updates".into(),
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if this.update.is_some() {
+                                    cx.open_url(download_url());
+                                } else {
+                                    this.check_updates(cx);
+                                }
+                            }))
                     })
+                    .children(self.update_status.clone())
                     .child(format!(
                         "node {}",
                         self.me.as_ref().map(short_id).unwrap_or_default()
@@ -2526,7 +2573,7 @@ impl Workspace {
                     .overflow_y_scroll()
                     .child(
                         div()
-                            .max_w(px(620.))
+                            .max_w(px(900.))
                             .pt(px(28.))
                             .pr(px(64.))
                             .pb(px(40.))
@@ -2974,6 +3021,7 @@ impl Focusable for Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.compute_layout(window);
         if std::mem::take(&mut self.clear_composer) {
             self.composer.update(cx, |i, cx| i.reset(window, cx));
         }
