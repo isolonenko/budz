@@ -313,6 +313,21 @@ pub(super) fn live_badge(t: &Theme) -> gpui::Div {
         .child("LIVE")
 }
 
+/// Whether this build can capture the screen.
+pub(super) const CAN_SHARE: bool = cfg!(not(target_os = "linux"));
+
+#[cfg(target_os = "linux")]
+fn capture_loop(
+    _stop: Arc<AtomicBool>,
+    _svc: budz_core::service::ServiceHandle,
+    err: std::sync::mpsc::Sender<String>,
+) {
+    let _ = err.send(
+        "Sharing your screen from Linux isn't supported yet (you can still watch others)".into(),
+    );
+}
+
+#[cfg(not(target_os = "linux"))]
 fn capture_loop(
     stop: Arc<AtomicBool>,
     svc: budz_core::service::ServiceHandle,
@@ -365,6 +380,7 @@ fn capture_loop(
     }
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn encode(frame: image::RgbaImage) -> Result<Vec<u8>, String> {
     let (w, h) = frame.dimensions();
     let frame = if w > MAX_WIDTH {

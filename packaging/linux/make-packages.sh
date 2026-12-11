@@ -39,7 +39,7 @@ Version: $VERSION
 Section: net
 Priority: optional
 Architecture: amd64
-Depends: libasound2, libpipewire-0.3-0, libgbm1, libegl1, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libfontconfig1, libfreetype6, libx11-xcb1, libxcb1
+Depends: libasound2, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libfontconfig1, libfreetype6, libx11-xcb1, libxcb1
 Maintainer: GameBudz <noreply@budz.win>
 Homepage: https://budz.win
 Description: Voice and chat for friends who game
