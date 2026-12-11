@@ -31,6 +31,7 @@ Enforcement on every peer:
 - **Sync:** served only to active members of the requested space.
 - **Removed authors:** nothing new is accepted from someone who has been removed, whatever timestamp they put on it.
 - **Content:** stored and shown only if its author was an active member at the event's time *and* it is sealed with the epoch in effect then (60 s grace after a rotation). Checked before anything is stored or cached.
+- **Voice:** a voice connection is accepted only from an active member who has announced that same room in their encrypted presence (no invisible listeners). Voice connections are closed when the peer leaves the room, goes silent past the presence timeout, or stops being a member.
 - **Single writer for removals and rotations:** ULIDs are author-chosen, so if admins could remove or rotate, a removed admin could backdate those events to before their own removal. Only the owner can, so there is no conflicting writer. Admin invites stay safe because every removal rotates the key and a join must match the current epoch.
 
 ## Invites

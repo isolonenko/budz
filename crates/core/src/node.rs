@@ -537,6 +537,8 @@ async fn heartbeat(inner: std::sync::Weak<Inner>) {
                 .collect()
         };
         for (space, peer) in expired {
+            // Silent peers also leave voice, which hangs up their connection.
+            inner.update_voice_state(space, peer, None).await;
             inner
                 .emit(CoreEvent::Presence {
                     space,
@@ -938,6 +940,23 @@ impl Inner {
 
     async fn refresh_membership(&self, topic: TopicId) -> anyhow::Result<()> {
         let membership = self.fold_membership(topic)?;
+        // Hang up voice with anyone who is no longer a member.
+        if let Some(s) = self
+            .voice
+            .lock()
+            .unwrap()
+            .as_ref()
+            .filter(|s| s.space == topic)
+        {
+            s.conns.lock().unwrap().retain(|peer, conn| {
+                let keep = membership.is_active(peer);
+                if !keep {
+                    conn.close(403u32.into(), b"removed");
+                    s.engine.remove_peer(peer.as_bytes());
+                }
+                keep
+            });
+        }
         self.rt.lock().unwrap().entry(topic).or_default().membership = membership;
         if self.unwrap_my_keys(topic)? {
             self.reprocess_sealed(topic).await?;
@@ -1821,6 +1840,24 @@ impl ProtocolHandler for VoiceHandler {
             .is_some_and(|rt| rt.membership.is_active(&remote));
         if !member {
             return Err(accept_err("voice from a non-member of that space"));
+        }
+        // No invisible listeners: the peer must have announced this room in their
+        // presence. Their announcement can trail their dial slightly, so wait briefly.
+        let announced = || {
+            self.0
+                .voice_states
+                .lock()
+                .unwrap()
+                .get(&(space, remote))
+                .is_some_and(|st| st.room == hello.room)
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while !announced() {
+            if std::time::Instant::now() >= deadline {
+                connection.close(403u32.into(), b"not announced in this room");
+                return Err(accept_err("voice peer has not announced this room"));
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
         self.0
             .run_voice_conn(space, hello.room, remote, connection)
