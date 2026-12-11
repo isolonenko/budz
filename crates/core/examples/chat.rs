@@ -101,6 +101,7 @@ async fn main() -> anyhow::Result<()> {
                     }
                     ServiceEvent::Ticket { ticket, .. } => println!("> invite: {ticket}"),
                     ServiceEvent::Backup { spaces, .. } => println!("> backup created ({spaces} spaces)"),
+                    ServiceEvent::DmReady { .. } => println!("> DM ready"),
                     ServiceEvent::FileReady { path, .. } => println!("> file ready: {}", path.display()),
                     ServiceEvent::FileFailed { error, .. } => println!("> file failed: {error}"),
                     ServiceEvent::History { messages, .. } => {
@@ -238,6 +239,7 @@ fn print_core(
             )
         }
         CoreEvent::ScreenFrame { .. } => {}
+        CoreEvent::DmInvite { from, .. } => println!("> {} opened a DM", from.fmt_short()),
         CoreEvent::ScreenEnded { .. } => println!("> screen share ended"),
         CoreEvent::ReactionsChanged { reactions, .. } => {
             let r: Vec<String> = reactions

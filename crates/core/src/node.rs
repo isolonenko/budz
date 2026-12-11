@@ -617,6 +617,72 @@ impl Node {
         }
     }
 
+    /// Opens (or reuses) a private two-person space with `peer`, a member of
+    /// `via`. The invite travels through `via`, encrypted to the peer's key.
+    pub async fn start_dm(&self, via: SpaceId, peer: EndpointId) -> anyhow::Result<SpaceId> {
+        if let Some(existing) = self
+            .inner
+            .store
+            .spaces()?
+            .into_iter()
+            .find(|s| s.dm == Some(peer))
+        {
+            return Ok(existing.id);
+        }
+        let kem_pk = self
+            .inner
+            .rt
+            .lock()
+            .unwrap()
+            .get(&via)
+            .and_then(|rt| {
+                rt.membership
+                    .members
+                    .get(&peer)
+                    .filter(|m| m.active())
+                    .map(|m| m.kem_pk.clone())
+            })
+            .context("they're not an active member of that space")?;
+        let space = self.create_space("Direct message").await?;
+        let dm = space.id();
+        self.inner.store.set_dm(dm, peer)?;
+        let ticket = space.create_invite(Role::Member, INVITE_TTL, 1).await?;
+        let wrapped = crypto::wrap_bytes(
+            &kem_pk,
+            ticket.to_string().as_bytes(),
+            &dm_aad(via.as_bytes(), peer.as_bytes()),
+        )?;
+        let via_space = self.space(via).context("unknown space")?;
+        via_space
+            .publish_content(Content::DmInvite {
+                to: *peer.as_bytes(),
+                wrapped,
+            })
+            .await?;
+        Ok(dm)
+    }
+
+    /// Joins a DM space someone opened with us (from [`CoreEvent::DmInvite`]).
+    pub async fn accept_dm(
+        &self,
+        from: EndpointId,
+        ticket: &str,
+    ) -> anyhow::Result<Option<SpaceId>> {
+        let ticket: SpaceTicket = ticket.parse()?;
+        if self
+            .inner
+            .store
+            .spaces()?
+            .iter()
+            .any(|s| s.id == ticket.topic || s.dm == Some(from))
+        {
+            return Ok(None);
+        }
+        let space = self.join_space(&ticket).await?;
+        self.inner.store.set_dm(space.id(), from)?;
+        Ok(Some(space.id()))
+    }
+
     /// Keep an encrypted copy of every attachment in every space, fetching new
     /// ones as they arrive and retrying missing ones every few minutes. Meant for
     /// an always-on member, so files stay available while everyone else is offline.
@@ -1274,6 +1340,27 @@ impl Inner {
                         message,
                     },
                     None => return Ok(()),
+                }
+            }
+            Content::DmInvite { to, wrapped } => {
+                let me = self.me();
+                if to != *me.as_bytes() || author == me {
+                    return Ok(());
+                }
+                // Only fresh invites: sync also replays old ones.
+                if now_ms().saturating_sub(id.timestamp_ms()) > INVITE_TTL.as_millis() as u64 {
+                    return Ok(());
+                }
+                let aad = dm_aad(topic.as_bytes(), &to);
+                let Ok(plain) = self.kem.unwrap_bytes(&wrapped, &aad) else {
+                    return Ok(());
+                };
+                let Ok(ticket) = String::from_utf8(plain) else {
+                    return Ok(());
+                };
+                CoreEvent::DmInvite {
+                    from: author,
+                    ticket,
                 }
             }
             Content::React { target, .. } => CoreEvent::ReactionsChanged {
@@ -2142,6 +2229,10 @@ fn mime_for(name: &str) -> &'static str {
         Some("zip") => "application/zip",
         _ => "application/octet-stream",
     }
+}
+
+fn dm_aad(via: &[u8; 32], to: &[u8; 32]) -> Vec<u8> {
+    [b"budz-dm-v1".as_slice(), via, to].concat()
 }
 
 /// Rejects content no honest client sends (it stays stored as undecryptable).
@@ -3090,6 +3181,62 @@ mod tests {
             unreachable!()
         };
         message.id
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn direct_messages_are_private_two_person_spaces() {
+        let (alice, _a) = node("alice").await;
+        let (bob, mut bob_rx) = node("bob").await;
+        let (carol, mut carol_rx) = node("carol").await;
+        let space = alice.create_space("s").await.unwrap();
+        let topic = space.id();
+        for (n, rx) in [(&bob, &mut bob_rx), (&carol, &mut carol_rx)] {
+            n.join_space(&space.invite_ticket().await.unwrap())
+                .await
+                .unwrap();
+            wait_for(rx, |e| matches!(e, CoreEvent::PeerUp { .. })).await;
+        }
+
+        let dm = alice.start_dm(topic, bob.id()).await.unwrap();
+        // Reusing: asking again gives the same space.
+        assert_eq!(alice.start_dm(topic, bob.id()).await.unwrap(), dm);
+        let CoreEvent::DmInvite { from, ticket } =
+            wait_for(&mut bob_rx, |e| matches!(e, CoreEvent::DmInvite { .. })).await
+        else {
+            unreachable!()
+        };
+        assert_eq!(from, alice.id());
+        let joined = bob.accept_dm(from, &ticket).await.unwrap().unwrap();
+        assert_eq!(joined, dm);
+        assert!(
+            bob.spaces()
+                .unwrap()
+                .iter()
+                .any(|s| s.id == dm && s.dm == Some(alice.id()))
+        );
+
+        // Carol saw the invite go by but can't open it.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        while let Ok(e) = carol_rx.try_recv() {
+            assert!(
+                !matches!(e, CoreEvent::DmInvite { .. }),
+                "carol opened bob's DM invite"
+            );
+        }
+
+        wait_for(
+            &mut bob_rx,
+            |e| matches!(e, CoreEvent::PeerUp { space, .. } if *space == dm),
+        )
+        .await;
+        let room = general(&alice, dm);
+        alice
+            .space(dm)
+            .unwrap()
+            .send_chat(&room, "psst")
+            .await
+            .unwrap();
+        msg_id(&mut bob_rx, "psst").await;
     }
 
     #[tokio::test(flavor = "multi_thread")]

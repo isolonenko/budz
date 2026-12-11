@@ -104,6 +104,8 @@ impl Store {
         let _ = conn.execute("ALTER TABLE names ADD COLUMN hue INTEGER", []);
         // Attachment metadata (postcard FileRef) for chat rows.
         let _ = conn.execute("ALTER TABLE events ADD COLUMN extra BLOB", []);
+        // Direct-message spaces remember the other person.
+        let _ = conn.execute("ALTER TABLE spaces ADD COLUMN dm BLOB", []);
         // Edits and deletes point at the message they change.
         let _ = conn.execute("ALTER TABLE events ADD COLUMN target BLOB", []);
         conn.execute(
@@ -135,19 +137,21 @@ impl Store {
 
     pub fn spaces(&self) -> anyhow::Result<Vec<SpaceInfo>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT topic, name, relays FROM spaces ORDER BY rowid")?;
+        let mut stmt = conn.prepare("SELECT topic, name, relays, dm FROM spaces ORDER BY rowid")?;
         let rows = stmt.query_map([], |r| {
             Ok((
                 r.get::<_, Vec<u8>>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, Option<Vec<u8>>>(3)?,
             ))
         })?;
         let mut out = Vec::new();
         for row in rows {
-            let (topic, name, relays) = row?;
+            let (topic, name, relays, dm) = row?;
             out.push(SpaceInfo {
                 id: topic_from(&topic)?,
+                dm: dm.map(|d| key_from(&d)).transpose()?,
                 name,
                 relays: relays
                     .split_whitespace()
@@ -156,6 +160,14 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    pub fn set_dm(&self, topic: TopicId, peer: EndpointId) -> anyhow::Result<()> {
+        self.conn().execute(
+            "UPDATE spaces SET dm = ?2 WHERE topic = ?1",
+            params![topic.as_bytes(), peer.as_bytes()],
+        )?;
+        Ok(())
     }
 
     /// Stores a signature-verified event. `kind` is a membership kind, `sealed` for
@@ -211,6 +223,7 @@ impl Store {
             Content::Delete { .. } => ("delete", None, None),
             Content::Reply { room, text, .. } => ("chat", Some(room.as_str()), Some(text.as_str())),
             Content::React { emoji, .. } => ("react", None, Some(emoji.as_str())),
+            Content::DmInvite { .. } => ("dm_invite", None, None),
         };
         tx.execute(
             "UPDATE events SET kind = ?3, room = ?4, text = ?5, extra = ?6, target = ?7
@@ -272,7 +285,8 @@ impl Store {
             | Content::Relays { .. }
             | Content::Edit { .. }
             | Content::Delete { .. }
-            | Content::Reply { .. } => {}
+            | Content::Reply { .. }
+            | Content::DmInvite { .. } => {}
         }
         tx.commit()?;
         Ok(())

@@ -137,6 +137,12 @@ pub enum Content {
         text: String,
         reply_to: Ulid,
     },
+    /// An invite to a private two-person space, readable only by `to`: the
+    /// ticket is encrypted to their X-Wing key.
+    DmInvite {
+        to: [u8; 32],
+        wrapped: Vec<u8>,
+    },
     /// Adds (`on`) or removes an emoji reaction; each person's newest toggle wins.
     React {
         target: Ulid,

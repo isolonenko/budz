@@ -108,27 +108,36 @@ impl MemberKem {
     }
 
     pub fn unwrap_key(&self, wrapped: &[u8], aad: &[u8]) -> anyhow::Result<SpaceKey> {
+        let key = self.unwrap_bytes(wrapped, aad)?;
+        Ok(SpaceKey(
+            key.try_into().map_err(|_| anyhow!("bad key length"))?,
+        ))
+    }
+
+    pub fn unwrap_bytes(&self, wrapped: &[u8], aad: &[u8]) -> anyhow::Result<Vec<u8>> {
         ensure!(
             wrapped.len() > x_wing::CIPHERTEXT_SIZE + 24,
-            "wrapped key too short"
+            "wrapped data too short"
         );
         let (ct, rest) = wrapped.split_at(x_wing::CIPHERTEXT_SIZE);
         let ct = x_wing::Ciphertext::try_from(ct).map_err(|_| anyhow!("bad X-Wing ciphertext"))?;
         let ss = self.dk.decapsulate(&ct);
         let (nonce, body) = rest.split_at(24);
-        let key = aead_open(&derive(&ss, b"wrap"), nonce.try_into()?, aad, body)?;
-        Ok(SpaceKey(
-            key.try_into().map_err(|_| anyhow!("bad key length"))?,
-        ))
+        aead_open(&derive(&ss, b"wrap"), nonce.try_into()?, aad, body)
     }
 }
 
 /// Wraps `key` to a member's X-Wing public key: `ct(1120) || nonce(24) || aead(key)`.
 pub fn wrap_key(member_kem_pk: &[u8], key: &SpaceKey, aad: &[u8]) -> anyhow::Result<Vec<u8>> {
+    wrap_bytes(member_kem_pk, &key.0, aad)
+}
+
+/// Encrypts `plain` so only the holder of `member_kem_pk`'s secret can read it.
+pub fn wrap_bytes(member_kem_pk: &[u8], plain: &[u8], aad: &[u8]) -> anyhow::Result<Vec<u8>> {
     let ek = x_wing::EncapsulationKey::try_from(member_kem_pk)
         .map_err(|_| anyhow!("bad X-Wing public key"))?;
     let (ct, ss) = ek.encapsulate();
-    let (nonce, body) = aead_seal(&derive(&ss, b"wrap"), aad, &key.0);
+    let (nonce, body) = aead_seal(&derive(&ss, b"wrap"), aad, plain);
     Ok([ct.as_slice(), &nonce, &body].concat())
 }
 

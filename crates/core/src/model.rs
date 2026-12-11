@@ -13,6 +13,8 @@ pub struct SpaceInfo {
     pub id: SpaceId,
     pub name: String,
     pub relays: Vec<RelayUrl>,
+    /// For a direct-message space: the other person.
+    pub dm: Option<EndpointId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -148,6 +150,11 @@ pub enum CoreEvent {
     ScreenEnded {
         peer: EndpointId,
         reason: Option<String>,
+    },
+    /// A member opened a direct-message space with us; the service joins it.
+    DmInvite {
+        from: EndpointId,
+        ticket: String,
     },
     /// Someone added or removed a reaction on a message.
     ReactionsChanged {

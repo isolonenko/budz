@@ -66,6 +66,11 @@ pub enum Command {
         space: SpaceId,
         id: ulid::Ulid,
     },
+    /// Open (or reuse) a direct-message space with a member of `via`.
+    StartDm {
+        via: SpaceId,
+        peer: crate::EndpointId,
+    },
     StartScreen {
         space: SpaceId,
         room: String,
@@ -153,6 +158,10 @@ pub enum ServiceEvent {
         spaces: Vec<SpaceSnapshot>,
     },
     SpaceAdded(SpaceSnapshot),
+    /// The DM space we asked for is ready (new or existing): show it.
+    DmReady {
+        space: SpaceId,
+    },
     History {
         space: SpaceId,
         room: String,
@@ -246,6 +255,19 @@ async fn run(
                 }
             }
             Some(ev) = core_events.recv() => {
+                // Someone opened a DM with us: join it right away.
+                if let CoreEvent::DmInvite { from, ticket } = &ev {
+                    match node.accept_dm(*from, ticket).await {
+                        Ok(Some(id)) => {
+                            let _ = emit_space(&node, id, &out);
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            let _ = out.send(ServiceEvent::Error(format!("Couldn't open DM: {e:#}")));
+                        }
+                    }
+                    continue;
+                }
                 let _ = out.send(ServiceEvent::Core(ev));
             }
         }
@@ -340,6 +362,14 @@ async fn handle(
         }
         Command::DeleteMessage { space: id, id: msg } => {
             space(node, id)?.delete_message(msg).await?;
+        }
+        Command::StartDm { via, peer } => {
+            let known = node.spaces()?.iter().any(|s| s.dm == Some(peer));
+            let space = node.start_dm(via, peer).await?;
+            if !known {
+                emit_space(node, space, out)?;
+            }
+            let _ = out.send(ServiceEvent::DmReady { space });
         }
         Command::StartScreen { space, room } => node.start_screen(space, &room).await?,
         Command::StopScreen => node.stop_screen().await,

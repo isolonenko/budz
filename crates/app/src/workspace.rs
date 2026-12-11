@@ -76,6 +76,8 @@ struct MemberInfo {
 struct SpaceState {
     id: SpaceId,
     name: String,
+    /// Direct-message space: the other person.
+    dm: Option<EndpointId>,
     rooms: Vec<Room>,
     last_room: Option<String>,
     unread: HashSet<String>,
@@ -212,6 +214,8 @@ pub struct Workspace {
     editing: Option<budz_core::Ulid>,
     /// A delete awaiting its confirming second click.
     confirm_delete: Option<budz_core::Ulid>,
+    /// We asked for a DM; its space should open when it arrives.
+    pending_dm: bool,
     /// Muted rooms ("<space>:<room>"): no unread dot or notification unless mentioned.
     muted_rooms: HashSet<String>,
     /// Whether our window has focus (notifications only when it doesn't, or
@@ -462,6 +466,7 @@ impl Workspace {
             screen: Default::default(),
             muted_rooms,
             window_active: true,
+            pending_dm: false,
             picker_for: None,
             mic_test: None,
             mic_test_starting: false,
@@ -492,6 +497,7 @@ impl Workspace {
         }
         self.spaces.push(SpaceState {
             id: snap.info.id,
+            dm: snap.info.dm,
             name: snap.info.name,
             rooms: snap.rooms,
             last_room: None,
@@ -738,6 +744,29 @@ impl Workspace {
         let text = text.to_lowercase();
         let needle = format!("@{}", self.my_name.to_lowercase());
         text.contains(&needle) || text.contains("@everyone") || text.contains("@here")
+    }
+
+    /// Name and hue for a person, from whichever space knows them.
+    fn peer_profile(&self, peer: EndpointId) -> (String, u16) {
+        self.spaces
+            .iter()
+            .filter_map(|s| s.members.get(&peer))
+            .find(|m| !m.name.is_empty())
+            .map(|m| {
+                (
+                    m.name.clone(),
+                    m.hue.unwrap_or_else(|| theme::hue_for_key(peer.as_bytes())),
+                )
+            })
+            .unwrap_or_else(|| (short_id(&peer), theme::hue_for_key(peer.as_bytes())))
+    }
+
+    /// A space's display name; DMs are named after the other person.
+    fn space_label(&self, s: &SpaceState) -> String {
+        match s.dm {
+            Some(peer) => self.peer_profile(peer).0,
+            None => s.name.clone(),
+        }
     }
 
     fn mute_key(space: SpaceId, room: &str) -> String {
@@ -1123,6 +1152,19 @@ impl Workspace {
                 let joined_name = snap.info.name.clone();
                 let was_joining = matches!(self.overlay, Overlay::Onboarding(..))
                     && !self.open_invite_for_next_space;
+                // Someone opened a DM with us: add it quietly, don't switch views.
+                if let Some(peer) = snap.info.dm
+                    && !std::mem::take(&mut self.pending_dm)
+                {
+                    self.add_space(snap);
+                    let name = self.peer_profile(peer).0;
+                    self.toast(
+                        ToastKind::Info,
+                        format!("{name} started a direct message"),
+                        cx,
+                    );
+                    return;
+                }
                 self.add_space(snap);
                 self.overlay = Overlay::None;
                 self.select_space(id, window, cx);
@@ -1141,6 +1183,11 @@ impl Workspace {
                     };
                     self.toast(ToastKind::Ok, format!("Joined {label}"), cx);
                 }
+            }
+            ServiceEvent::DmReady { space } => {
+                self.overlay = Overlay::None;
+                self.voice_screen = false;
+                self.select_space(space, window, cx);
             }
             ServiceEvent::History {
                 space,
@@ -1369,6 +1416,8 @@ impl Workspace {
                 }
             }
             CoreEvent::Lagged { .. } => {}
+            // The service accepts DM invites itself.
+            CoreEvent::DmInvite { .. } => {}
             CoreEvent::Rejected { reason, .. } => eprintln!("budz: rejected message: {reason}"),
         }
     }
@@ -1400,6 +1449,7 @@ impl Workspace {
     fn render_titlebar(&self, t: &Theme, onboarding: bool, window: &Window) -> impl IntoElement {
         let controls = draws_window_controls(window);
         let title = match (onboarding, self.active()) {
+            (false, Some(s)) if s.dm.is_some() => format!("GameBudz — @{}", self.space_label(s)),
             (false, Some(s)) if !s.name.is_empty() => format!("GameBudz — {}", s.name),
             _ => "GameBudz".to_owned(),
         };
@@ -1557,26 +1607,36 @@ impl Workspace {
             .child(logo(38.))
             .child(div().w(px(24.)).h(px(1.)).bg(t.border));
 
-        for s in &self.spaces {
+        // Spaces first, then direct messages under a divider.
+        let (regular, dms): (Vec<&SpaceState>, Vec<&SpaceState>) =
+            self.spaces.iter().partition(|s| s.dm.is_none());
+        let split = regular.len();
+        for (i, s) in regular.into_iter().chain(dms).enumerate() {
+            if i == split && split > 0 {
+                rail = rail.child(div().w(px(24.)).h(px(1.)).bg(t.border));
+            }
             let id = s.id;
             let active =
                 self.active_space == Some(s.id) && !matches!(self.overlay, Overlay::Onboarding(..));
-            let hue = theme::hue_for_name(&s.name);
+            let dm_hue = s.dm.map(|peer| self.peer_profile(peer).1);
+            let hue = dm_hue.unwrap_or_else(|| theme::hue_for_name(&s.name));
             let mentions = s.mention_count();
-            let (bg, fg) = if active {
+            let (bg, fg) = if active || s.dm.is_some() {
                 (theme::avatar_bg(hue), gpui::white().into())
             } else {
                 (t.bg3, t.text2)
             };
             let hover = t.bg_hover;
-            let label = if s.name.is_empty() {
+            let label = if s.dm.is_some() {
+                initials(&self.space_label(s))
+            } else if s.name.is_empty() {
                 "…".to_owned()
             } else {
                 initials(&s.name)
             };
             let tile = div()
                 .size(px(40.))
-                .rounded(px(11.))
+                .rounded(px(if s.dm.is_some() { 20. } else { 11. }))
                 .bg(bg)
                 .text_color(fg)
                 .text_size(px(13.))
@@ -1746,7 +1806,9 @@ impl Workspace {
                         .text_ellipsis()
                         .text_size(px(14.))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(if space.name.is_empty() {
+                        .child(if space.dm.is_some() {
+                            format!("@{}", self.space_label(space))
+                        } else if space.name.is_empty() {
                             "Syncing…".to_owned()
                         } else {
                             space.name.clone()
@@ -2793,6 +2855,21 @@ impl Workspace {
                                 )),
                         )
                         .child(div().my(px(2.)).h(px(1.)).bg(t.border))
+                        .when(!is_me, |d| {
+                            d.child(
+                                item("menu-message", "message-circle", "Message", t.text).on_click(
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.menu = None;
+                                        this.pending_dm = true;
+                                        this.svc.send(Command::StartDm {
+                                            via: space,
+                                            peer: member,
+                                        });
+                                        cx.notify();
+                                    }),
+                                ),
+                            )
+                        })
                         .child(
                             item("menu-mute-for-me", "volume-x", "Mute for me", t.text)
                                 .when(muted_for_me, |d| {
