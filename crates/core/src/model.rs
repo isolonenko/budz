@@ -96,6 +96,8 @@ pub struct Link {
 
 /// Something that happened, for the UI to render.
 #[derive(Debug, Clone)]
+// Messages dominate the size; events are moved through channels, not stored.
+#[allow(clippy::large_enum_variant)]
 pub enum CoreEvent {
     PeerUp {
         space: SpaceId,

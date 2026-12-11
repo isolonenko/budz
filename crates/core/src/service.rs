@@ -133,6 +133,8 @@ pub struct SpaceSnapshot {
 }
 
 #[derive(Debug)]
+// Messages dominate the size; events are moved through channels, not stored.
+#[allow(clippy::large_enum_variant)]
 pub enum ServiceEvent {
     Ready {
         me: crate::EndpointId,
