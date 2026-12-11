@@ -536,17 +536,26 @@ impl Inner {
         Content::decode(&plain).ok()
     }
 
-    fn active_at(&self, topic: TopicId, author: &EndpointId, id: Ulid) -> bool {
+    fn content_valid(&self, topic: TopicId, author: &EndpointId, id: Ulid, epoch: u32) -> bool {
         self.rt
             .lock()
             .unwrap()
             .get(&topic)
-            .is_some_and(|rt| rt.membership.active_at(author, id))
+            .is_some_and(|rt| rt.membership.content_valid(author, id, epoch))
     }
 
     /// Verifies, stores and announces a signed payload. New things are emitted once.
     async fn ingest(&self, topic: TopicId, bytes: &[u8]) -> anyhow::Result<()> {
         let (author, payload) = verify(bytes)?;
+        // Nothing new is accepted from someone who has been removed, whatever
+        // timestamp they put on it.
+        let removed = self
+            .rt
+            .lock()
+            .unwrap()
+            .get(&topic)
+            .is_some_and(|rt| rt.membership.is_removed(&author));
+        ensure!(!removed, "event from a removed member");
         match payload {
             Payload::Presence(sealed) => {
                 let key = {
@@ -578,6 +587,12 @@ impl Inner {
                 id,
                 body: EventBody::Content(sealed),
             }) => {
+                // Validate before storing anything: unknown or out-of-window
+                // content is dropped (sync redelivers it once membership catches up).
+                ensure!(
+                    self.content_valid(topic, &author, id, sealed.epoch),
+                    "content outside the author's membership or epoch"
+                );
                 let content = self.try_open(topic, author, id, &sealed);
                 let kind = if content.is_some() {
                     "content"
@@ -588,7 +603,6 @@ impl Inner {
                     .store
                     .insert_event(topic, author, id, kind, content.as_ref(), bytes)?
                     && let Some(content) = content
-                    && self.active_at(topic, &author, id)
                 {
                     self.emit_content(topic, author, id, content).await?;
                 }
@@ -633,11 +647,12 @@ impl Inner {
             else {
                 continue;
             };
+            if !self.content_valid(topic, &author, id, sealed.epoch) {
+                continue;
+            }
             if let Some(content) = self.try_open(topic, author, id, &sealed) {
                 self.store.set_content(topic, id, &content)?;
-                if self.active_at(topic, &author, id) {
-                    self.emit_content(topic, author, id, content).await?;
-                }
+                self.emit_content(topic, author, id, content).await?;
             }
         }
         Ok(())
@@ -921,7 +936,17 @@ impl Space {
     }
 
     /// Removes a member and rotates the space key so they can't read what follows.
+    /// Owner only.
     pub async fn remove_member(&self, member: EndpointId) -> anyhow::Result<()> {
+        ensure!(
+            self.inner
+                .rt
+                .lock()
+                .unwrap()
+                .get(&self.topic)
+                .is_some_and(|rt| rt.membership.is_owner(&self.inner.me())),
+            "only the owner can remove members"
+        );
         self.publish(EventBody::Remove {
             member: *member.as_bytes(),
         })
@@ -1340,6 +1365,61 @@ mod tests {
                 .current_key(space.id())
                 .is_none_or(|(epoch, _)| epoch == 0)
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn removed_member_cannot_backdate_content() {
+        let (alice, _a) = node("alice").await;
+        let (bob, _b) = node("bob").await;
+        let space = alice.create_space("s").await.unwrap();
+        let ticket = space.invite_ticket().await.unwrap();
+        bob.join_space(&ticket).await.unwrap();
+        let topic = space.id();
+        let room = general(&alice, topic);
+        space.remove_member(bob.id()).await.unwrap();
+
+        // Bob backdates a message to before his removal, sealed with the old key.
+        let old_key = *bob.inner.rt.lock().unwrap()[&topic].keys.get(&0).unwrap();
+        let removed_at = alice.inner.rt.lock().unwrap()[&topic].membership.members[&bob.id()]
+            .removed
+            .unwrap();
+        let id = Ulid::from_parts(removed_at.timestamp_ms() - 1, 0);
+        let aad = crypto::aad(topic.as_bytes(), bob.id().as_bytes(), Some(&id.to_bytes()));
+        let content = Content::Chat {
+            room: room.clone(),
+            text: "forged".into(),
+        };
+        let forged = bob.inner.sign(&Payload::Event(Event {
+            id,
+            body: EventBody::Content(crypto::seal(&old_key, 0, &aad, &content.encode())),
+        }));
+        assert!(alice.inner.ingest(topic, &forged).await.is_err());
+        assert!(
+            !alice
+                .history(topic, &room, 100)
+                .unwrap()
+                .iter()
+                .any(|m| m.text == "forged")
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_owner_removes() {
+        let (alice, _a) = node("alice").await;
+        let (bob, _b) = node("bob").await;
+        let (carol, _c) = node("carol").await;
+        let space = alice.create_space("s").await.unwrap();
+        let admin_ticket = space
+            .create_invite(Role::Admin, INVITE_TTL, 1)
+            .await
+            .unwrap();
+        let bob_space = bob.join_space(&admin_ticket).await.unwrap();
+        carol
+            .join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(bob_space.remove_member(carol.id()).await.is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]

@@ -1463,7 +1463,7 @@ impl Workspace {
             return col;
         };
         let space_id = space.id;
-        let i_admin = space.my_role >= Some(Role::Admin);
+        let i_owner = space.my_role == Some(Role::Owner);
 
         struct Row {
             id: EndpointId,
@@ -1512,7 +1512,7 @@ impl Workspace {
                 Role::Admin => Some("admin"),
                 Role::Member => None,
             };
-            let can_remove = i_admin && r.role != Role::Owner && Some(r.id) != me;
+            let can_remove = i_owner && r.role != Role::Owner && Some(r.id) != me;
             let (member, name) = (r.id, r.name.clone());
             div()
                 .id(SharedString::from(format!("member-{}", r.id)))

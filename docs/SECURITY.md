@@ -2,7 +2,7 @@
 
 No server decides who is allowed in. Every peer replays the same signed membership events and enforces the result locally. Relays and anyone else in the path see only ciphertext.
 
-Status: implemented in M1.5 unless marked *planned*.
+Status: implemented in M1.5 unless marked *planned*. Reviewed against automated findings on 2026-12-11 (backdated content and membership events, cross-space gossip).
 
 ## Identity
 
@@ -23,14 +23,15 @@ Membership events, folded in ULID order (`crates/core/src/membership.rs`):
 | `Invite` | admin | publishes an invite public key, role, expiry, uses, epoch, sealed key bundle |
 | `RevokeInvite` | admin | invite stops working |
 | `Join` | newcomer | valid if the invite exists, isn't revoked/expired/used up, belongs to the current epoch, and the proof verifies |
-| `Remove` | admin, or the member themselves | member leaves; the owner can't be removed |
-| `Epoch` | admin | next space key, wrapped to each active member |
+| `Remove` | owner, or the member themselves | member leaves; the owner can't be removed |
+| `Epoch` | owner | next space key, wrapped to each active member |
 
 Enforcement on every peer:
 - **Connections:** gossip and sync connections from keys that aren't active members of any of our spaces are closed (`Gated` handler). Only the join protocol is open to non-members.
 - **Sync:** served only to active members of the requested space.
-- **Content:** shown only if its author was an active member at the event's time.
-- Concurrent conflicting admin actions resolve deterministically by ULID order.
+- **Removed authors:** nothing new is accepted from someone who has been removed, whatever timestamp they put on it.
+- **Content:** stored and shown only if its author was an active member at the event's time *and* it is sealed with the epoch in effect then (60 s grace after a rotation). Checked before anything is stored or cached.
+- **Single writer for removals and rotations:** ULIDs are author-chosen, so if admins could remove or rotate, a removed admin could backdate those events to before their own removal. Only the owner can, so there is no conflicting writer. Admin invites stay safe because every removal rotates the key and a join must match the current epoch.
 
 ## Invites
 
@@ -66,6 +67,9 @@ Post-quantum notes:
 - **The local database** caches decrypted messages, room names and display names in plaintext for members (signed events stay sealed). *Planned:* encrypt the database (SQLCipher) under the identity-derived local key.
 
 ## Known gaps
+
+- Gossip admission is per endpoint, not per space: someone who shares *another* space with us and knows this space's topic (e.g. a former member) can join its gossip swarm and see ciphertext and metadata. They can't inject anything (every author is checked against this space's membership). A removed peer's existing gossip connections also stay open until they reconnect. *Planned:* per-topic admission or separate endpoints per space.
+- If the owner's device is lost, nobody can remove members or rotate keys. *Planned:* owner transfer / recovery.
 
 - No forward secrecy within an epoch: a stolen identity exposes the epochs it held. *Upgrade path:* MLS (`openmls`) behind a group-crypto trait.
 - Invite expiry is checked against the accepting member's clock and the join's ULID timestamp, which the newcomer chooses.

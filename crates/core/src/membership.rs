@@ -2,7 +2,7 @@
 //!
 //! Every peer runs the same fold over the same events, so they agree without a server.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use budz_proto::{EventBody, Role, join_proof_message};
 use iroh::{EndpointId, PublicKey, Signature};
@@ -46,7 +46,13 @@ pub struct Membership {
     pub epoch: Option<u32>,
     /// Wrapped space keys per epoch, per member.
     pub wrapped: HashMap<u32, HashMap<EndpointId, Vec<u8>>>,
+    /// When each epoch began (id of its `Epoch` event).
+    pub epoch_started: BTreeMap<u32, Ulid>,
 }
+
+/// Content sealed with the previous epoch is still accepted this long after a
+/// rotation, so messages racing the rotation aren't lost.
+pub const ROTATION_GRACE_MS: u64 = 60_000;
 
 impl Membership {
     /// Replays events (any order; sorted here by id).
@@ -73,6 +79,41 @@ impl Membership {
 
     pub fn active_at(&self, who: &EndpointId, id: Ulid) -> bool {
         self.members.get(who).is_some_and(|m| m.active_at(id))
+    }
+
+    pub fn is_owner(&self, who: &EndpointId) -> bool {
+        self.owner.as_ref() == Some(who)
+    }
+
+    /// Someone who was a member and has been removed.
+    pub fn is_removed(&self, who: &EndpointId) -> bool {
+        self.members.get(who).is_some_and(|m| m.removed.is_some())
+    }
+
+    /// The epoch in effect at `id`.
+    pub fn epoch_at(&self, id: Ulid) -> Option<u32> {
+        self.epoch_started
+            .iter()
+            .rev()
+            .find(|(_, start)| **start <= id)
+            .map(|(e, _)| *e)
+    }
+
+    /// Whether content sealed with `epoch` by `author` at `id` is acceptable:
+    /// the author was a member then, and `epoch` was in effect (or had just
+    /// been rotated out).
+    pub fn content_valid(&self, author: &EndpointId, id: Ulid, epoch: u32) -> bool {
+        if !self.active_at(author, id) {
+            return false;
+        }
+        match self.epoch_at(id) {
+            Some(e) if e == epoch => true,
+            Some(e) if e == epoch + 1 => self
+                .epoch_started
+                .get(&e)
+                .is_some_and(|start| id.timestamp_ms() <= start.timestamp_ms() + ROTATION_GRACE_MS),
+            _ => false,
+        }
     }
 
     pub fn active_members(&self) -> impl Iterator<Item = (&EndpointId, &MemberState)> {
@@ -184,8 +225,10 @@ impl Membership {
             }
             EventBody::Remove { member } => {
                 let target = PublicKey::from_bytes(member).map_err(|_| "bad member key")?;
-                if target != author && !self.is_admin(&author) {
-                    return Err("only admins can remove others");
+                // Membership changes are single-writer: only the owner removes others.
+                // (An admin could otherwise backdate removals to before their own.)
+                if target != author && !self.is_owner(&author) {
+                    return Err("only the owner can remove others");
                 }
                 if Some(target) == self.owner {
                     return Err("the owner cannot be removed");
@@ -197,8 +240,8 @@ impl Membership {
                 m.removed = Some(id);
             }
             EventBody::Epoch { epoch, keys } => {
-                if !self.is_admin(&author) {
-                    return Err("only admins can rotate keys");
+                if !self.is_owner(&author) {
+                    return Err("only the owner can rotate keys");
                 }
                 let expected = self.epoch.map_or(0, |e| e + 1);
                 if *epoch != expected {
@@ -212,6 +255,7 @@ impl Membership {
                     }
                 }
                 self.wrapped.insert(*epoch, per_member);
+                self.epoch_started.insert(*epoch, id);
             }
             EventBody::Content(_) => return Err("not a membership event"),
         }
