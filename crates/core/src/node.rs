@@ -1644,18 +1644,37 @@ mod tests {
         )
         .await;
 
-        bob_space.typing(&room).await.unwrap();
-        let ev = wait_for(&mut alice_rx, |e| matches!(e, CoreEvent::Typing { .. })).await;
-        let CoreEvent::Typing { peer, room: r, .. } = ev else {
-            unreachable!()
-        };
-        assert_eq!((peer, r), (bob.id(), room));
-
-        bob.set_idle(true).await;
-        wait_for(&mut alice_rx, |e| {
-            matches!(e, CoreEvent::Presence { peer, status: Status::Idle, .. } if *peer == bob.id())
-        })
-        .await;
+        // Ephemeral signals can race gossip link setup: repeat until seen.
+        let mut seen_typing = false;
+        let mut seen_idle = false;
+        for _ in 0..40 {
+            bob_space.typing(&room).await.unwrap();
+            bob.set_idle(true).await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            while let Ok(ev) = alice_rx.try_recv() {
+                match ev {
+                    CoreEvent::Typing { peer, room: r, .. } if peer == bob.id() => {
+                        assert_eq!(r, room);
+                        seen_typing = true;
+                    }
+                    CoreEvent::Presence {
+                        peer,
+                        status: Status::Idle,
+                        ..
+                    } if peer == bob.id() => {
+                        seen_idle = true;
+                    }
+                    _ => {}
+                }
+            }
+            if seen_typing && seen_idle {
+                break;
+            }
+        }
+        assert!(
+            seen_typing && seen_idle,
+            "typing {seen_typing}, idle {seen_idle}"
+        );
 
         let links = alice.inner.links();
         let link = links
