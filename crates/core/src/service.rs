@@ -45,6 +45,11 @@ pub enum Command {
         space: SpaceId,
         member: crate::EndpointId,
     },
+    /// Change our display name and avatar hue in every space.
+    SetProfile {
+        name: String,
+        hue: u16,
+    },
     /// Admins: make every member use these relays for the space.
     ShareRelays {
         space: SpaceId,
@@ -275,6 +280,7 @@ async fn handle(
         Command::RemoveMember { space: id, member } => {
             space(node, id)?.remove_member(member).await?;
         }
+        Command::SetProfile { name, hue } => node.set_profile(&name, hue).await?,
         Command::ShareRelays { space: id, relays } => {
             space(node, id)?.share_relays(&relays).await?;
         }

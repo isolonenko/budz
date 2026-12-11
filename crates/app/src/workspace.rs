@@ -86,6 +86,7 @@ impl SpaceState {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum SettingsTab {
+    Profile,
     Audio,
     Backup,
     Relays,
@@ -145,6 +146,9 @@ pub struct Workspace {
     list: ListState,
     composer: Entity<TextInput>,
     relay_input: Entity<TextInput>,
+    /// Settings › Profile: name being edited and the picked avatar hue.
+    name_input: Entity<TextInput>,
+    hue_draft: u16,
     overlay: Overlay,
     invite: Option<Invite>,
     menu: Option<MemberMenu>,
@@ -210,6 +214,8 @@ impl Workspace {
     ) -> Self {
         let composer = cx.new(|cx| TextInput::new("Message", cx));
         let relay_input = cx.new(|cx| TextInput::new("https://relay.example.com", cx));
+        let name_input = cx.new(|cx| TextInput::new("Your name", cx));
+        name_input.update(cx, |i, cx| i.set_text(&my_name, window, cx));
         let subs = vec![
             cx.subscribe_in(
                 &composer,
@@ -251,6 +257,12 @@ impl Workspace {
                 cx.notify()
             }),
             cx.subscribe(&relay_input, |_, _, _: &Changed, cx| cx.notify()),
+            cx.subscribe(&name_input, |_, _, _: &Changed, cx| cx.notify()),
+            cx.subscribe_in(
+                &name_input,
+                window,
+                |this: &mut Self, _, _: &Submit, _, cx| this.save_profile(cx),
+            ),
             cx.subscribe_in(
                 &relay_input,
                 window,
@@ -340,6 +352,8 @@ impl Workspace {
             list: ListState::new(0, ListAlignment::Bottom, px(400.)),
             composer,
             relay_input,
+            name_input,
+            hue_draft: my_hue,
             overlay: Overlay::None,
             invite: None,
             menu: None,
@@ -715,6 +729,38 @@ impl Workspace {
         }
     }
 
+    fn save_profile(&mut self, cx: &mut Context<Self>) {
+        let name = self.name_input.read(cx).text().trim().to_owned();
+        if name.is_empty() || name.chars().count() > 32 {
+            self.toast(ToastKind::Err, "Name must be 1–32 characters", cx);
+            return;
+        }
+        let hue = self.hue_draft;
+        let saved = self
+            .profile
+            .set_name(&name)
+            .and_then(|()| self.profile.set_pref("hue", &hue.to_string()));
+        if let Err(e) = saved {
+            self.toast(ToastKind::Err, format!("Saving profile failed: {e}"), cx);
+            return;
+        }
+        self.my_name = name.clone();
+        self.my_hue = hue;
+        if let Some(me) = self.me {
+            for s in &mut self.spaces {
+                s.members.insert(
+                    me,
+                    MemberInfo {
+                        name: name.clone(),
+                        hue: Some(hue),
+                    },
+                );
+            }
+        }
+        self.svc.send(Command::SetProfile { name, hue });
+        self.toast(ToastKind::Ok, "Profile updated for all your spaces", cx);
+    }
+
     fn share_relays(&mut self, space: SpaceId, cx: &mut Context<Self>) {
         let relays = self.profile.relays();
         if relays.is_empty() {
@@ -764,6 +810,7 @@ impl Workspace {
                         Ok("settings") => self.overlay = Overlay::Settings(SettingsTab::Appearance),
                         Ok("audio") => self.overlay = Overlay::Settings(SettingsTab::Audio),
                         Ok("backup") => self.overlay = Overlay::Settings(SettingsTab::Backup),
+                        Ok("profile") => self.overlay = Overlay::Settings(SettingsTab::Profile),
                         Ok("voice") => {
                             let room = self.space(first).and_then(|s| {
                                 s.rooms
@@ -1453,12 +1500,18 @@ impl Workspace {
             })
             .child(
                 div()
+                    .id("my-profile")
                     .flex_1()
                     .overflow_hidden()
                     .pl(px(2.))
                     .flex()
                     .flex_col()
                     .gap(px(1.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.overlay = Overlay::Settings(SettingsTab::Profile);
+                        cx.notify();
+                    }))
                     .child(
                         div()
                             .text_size(px(13.))
@@ -2507,6 +2560,13 @@ impl Workspace {
                     .child(section_label(t, "SETTINGS")),
             )
             .child(nav_item(
+                "tab-profile",
+                "user",
+                "Profile",
+                SettingsTab::Profile,
+                cx,
+            ))
+            .child(nav_item(
                 "tab-audio",
                 "mic",
                 "Audio",
@@ -2574,6 +2634,7 @@ impl Workspace {
             );
 
         let content = match tab {
+            SettingsTab::Profile => self.render_profile(t, window, cx),
             SettingsTab::Audio => self.render_audio_settings(t, cx),
             SettingsTab::Backup => self.render_backup_settings(t, cx),
             SettingsTab::Relays => self.render_relays(t, window, cx).into_any_element(),
@@ -2646,6 +2707,103 @@ impl Workspace {
                             })),
                     ),
             )
+    }
+
+    fn render_profile(&self, t: &Theme, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        const HUES: [u16; 12] = [0, 25, 45, 90, 140, 170, 195, 215, 250, 280, 310, 335];
+        let draft = self.name_input.read(cx).text().trim().to_owned();
+        let valid = !draft.is_empty() && draft.chars().count() <= 32;
+        let changed = draft != self.my_name || self.hue_draft != self.my_hue;
+        let preview = if draft.is_empty() {
+            self.my_name.clone()
+        } else {
+            draft.clone()
+        };
+
+        let mut swatches = div().flex().flex_wrap().gap(px(8.));
+        for (i, hue) in HUES.into_iter().enumerate() {
+            let selected = self.hue_draft == hue;
+            let ring = t.text;
+            swatches = swatches.child(
+                div()
+                    .id(("hue", i))
+                    .size(px(28.))
+                    .rounded_full()
+                    .bg(theme::avatar_bg(hue))
+                    .cursor_pointer()
+                    .when(selected, |d| d.border_2().border_color(ring))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.hue_draft = hue;
+                        cx.notify();
+                    })),
+            );
+        }
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(20.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(div().text_size(px(20.)).font_weight(FontWeight::SEMIBOLD).child("Profile"))
+                    .child(div().text_color(t.text2).line_height(px(19.)).child(
+                        "How friends see you in every space. Changes reach everyone online right away; others see them when they're back.",
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(16.))
+                    .child(avatar(t, &preview, AvatarOpts::new(64., self.hue_draft, t.bg0)))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.))
+                            .child(div().text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).child(preview))
+                            .child(
+                                div()
+                                    .font_family("JetBrains Mono")
+                                    .text_size(px(11.))
+                                    .text_color(t.text3)
+                                    .child(self.me.as_ref().map(short_id).unwrap_or_default()),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Display name"))
+                    .child(field(t, &self.name_input, window, cx, false).max_w(px(360.)).bg(t.bg2)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(8.))
+                    .child(div().font_weight(FontWeight::MEDIUM).child("Avatar color"))
+                    .child(swatches),
+            )
+            .child(
+                div().child(
+                    button(
+                        t,
+                        "save-profile",
+                        "Save",
+                        Some("check"),
+                        if valid && changed { Variant::Primary } else { Variant::Disabled },
+                        false,
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.save_profile(cx))),
+                ),
+            )
+            .into_any_element()
     }
 
     fn render_relays(

@@ -85,8 +85,9 @@ struct Inner {
     identity: Identity,
     kem: MemberKem,
     local_key: [u8; 32],
-    name: String,
-    hue: u16,
+    /// Display name and avatar hue; changeable at runtime (see [`Node::set_profile`]).
+    name: Mutex<String>,
+    hue: Mutex<u16>,
     relays: Mutex<Vec<RelayUrl>>,
     store: Store,
     events: mpsc::Sender<CoreEvent>,
@@ -194,8 +195,8 @@ impl Node {
             kem: MemberKem::from_identity(&cfg.identity),
             local_key: crypto::local_key(&cfg.identity),
             identity: cfg.identity,
-            name: cfg.name,
-            hue: cfg.hue,
+            name: Mutex::new(cfg.name),
+            hue: Mutex::new(cfg.hue),
             relays: Mutex::new(relays),
             store,
             events: events_tx,
@@ -257,8 +258,28 @@ impl Node {
         self.inner.endpoint.id()
     }
 
-    pub fn name(&self) -> &str {
-        &self.inner.name
+    pub fn name(&self) -> String {
+        self.inner.name.lock().unwrap().clone()
+    }
+
+    /// Changes our display name and avatar hue everywhere: stored for each
+    /// space and announced to members right away.
+    pub async fn set_profile(&self, name: &str, hue: u16) -> anyhow::Result<()> {
+        let name = name.trim();
+        ensure!(!name.is_empty(), "name can't be empty");
+        ensure!(
+            name.chars().count() <= 32,
+            "name is too long (32 characters max)"
+        );
+        let hue = hue % 360;
+        *self.inner.name.lock().unwrap() = name.to_owned();
+        *self.inner.hue.lock().unwrap() = hue;
+        let me = self.id();
+        for info in self.inner.store.spaces()? {
+            self.inner.store.set_name(info.id, me, name, Some(hue))?;
+        }
+        self.inner.announce_all().await;
+        Ok(())
     }
 
     pub fn spaces(&self) -> anyhow::Result<Vec<SpaceInfo>> {
@@ -492,8 +513,8 @@ impl Node {
         }
         Ok(crate::backup::Backup {
             secret: self.inner.identity.secret().to_bytes(),
-            name: self.inner.name.clone(),
-            hue: self.inner.hue,
+            name: self.inner.name.lock().unwrap().clone(),
+            hue: *self.inner.hue.lock().unwrap(),
             spaces,
         })
     }
@@ -874,8 +895,12 @@ impl Inner {
             return Ok(space.clone());
         }
         self.load_rt(topic)?;
-        self.store
-            .set_name(topic, self.me(), &self.name, Some(self.hue))?;
+        self.store.set_name(
+            topic,
+            self.me(),
+            &self.name.lock().unwrap().clone(),
+            Some(*self.hue.lock().unwrap()),
+        )?;
         // Make known peers dialable through our relays. Without relays there's no
         // address to add, and an empty entry could clobber a better one.
         let relays = self.relays.lock().unwrap().clone();
@@ -1680,8 +1705,8 @@ impl Space {
                 deafened: s.deafened,
             });
         let info = PresenceInfo {
-            name: self.inner.name.clone(),
-            hue: self.inner.hue,
+            name: self.inner.name.lock().unwrap().clone(),
+            hue: *self.inner.hue.lock().unwrap(),
             status: *self.inner.status.lock().unwrap(),
             voice,
         };
@@ -2872,6 +2897,24 @@ mod tests {
         assert_eq!(std::fs::read(local).unwrap(), b"patch notes");
         assert_eq!(kind, FileKind::Text);
         std::fs::remove_file(path).ok();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn renaming_reaches_members_right_away() {
+        let (alice, _a) = node("alice").await;
+        let (bob, mut bob_rx) = node("bob").await;
+        let space = alice.create_space("s").await.unwrap();
+        bob.join_space(&space.invite_ticket().await.unwrap())
+            .await
+            .unwrap();
+        wait_for(&mut bob_rx, |e| matches!(e, CoreEvent::PeerUp { .. })).await;
+        assert!(alice.set_profile("  ", 10).await.is_err());
+        alice.set_profile("Alice the Great", 200).await.unwrap();
+        wait_for(&mut bob_rx, |e| {
+            matches!(e, CoreEvent::PeerNamed { name, hue: Some(200), .. } if name == "Alice the Great")
+        })
+        .await;
+        assert_eq!(alice.name(), "Alice the Great");
     }
 
     #[tokio::test(flavor = "multi_thread")]
